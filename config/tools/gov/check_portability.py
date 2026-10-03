@@ -2,9 +2,9 @@
 r"""Portability checker for the spec-gate kit.
 
 Usage:
-    python3 config/tools/gov/check_portability.py {paths|config|install}
-    python3 config/tools/gov/check_portability.py <mode> --help
-    python3 config/tools/gov/check_portability.py --help
+    python3 <config>/tools/gov/check_portability.py {paths|config|install}
+    python3 <config>/tools/gov/check_portability.py <mode> --help
+    python3 <config>/tools/gov/check_portability.py --help
 
 Exit status: 0 -- clean; 1 -- a violation was found (details on stdout);
 2 -- usage error / environment error.
@@ -75,9 +75,26 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 # Repository layout
 # ---------------------------------------------------------------------------
-
-REPO_ROOT = Path(__file__).resolve().parents[3]  # <repo>/config/tools/gov/check_portability.py
-CONFIG_DIR = REPO_ROOT / "config"
+#
+# The checker must run in two layouts:
+#
+#   kit     <repo>/config/tools/gov/check_portability.py
+#   golden  <gold>/tools/gov/check_portability.py
+#
+# In both, the directory holding ``tools/gov`` is ``__file__.parents[2]``; it
+# is the *config tree* (the root of the shipped configuration).  The kit nests
+# that tree one level deeper under a directory literally named ``config``; a
+# deployed golden dir does not, so hardcoding the kit depth (``parents[3]`` +
+# ``/ "config"``) points outside the tree once deployed.  Detect the wrap
+# instead of assuming it.
+_HERE = Path(__file__).resolve()
+_CONFIG_TREE = _HERE.parents[2]  # <X>/tools/gov/check_portability.py -> X
+if _CONFIG_TREE.name == "config":
+    REPO_ROOT = _CONFIG_TREE.parent  # kit: the config tree is <repo>/config
+    CONFIG_DIR = _CONFIG_TREE
+else:
+    REPO_ROOT = _CONFIG_TREE  # golden: the config tree IS the root
+    CONFIG_DIR = _CONFIG_TREE
 
 #: Root-level files of the shipped kit that are not under ``config/**``.
 PATHS_ROOT_FILES = ("README.md", "install.sh", "VERSION")
@@ -138,9 +155,9 @@ DOCTRINE_SUFFIXES = frozenset({".md", ".mdx", ".txt", ".rst"})
 # ---------------------------------------------------------------------------
 
 USAGE = """Usage:
-    python3 config/tools/gov/check_portability.py {paths|config|install}
-    python3 config/tools/gov/check_portability.py <mode> --help
-    python3 config/tools/gov/check_portability.py --help
+    python3 <config>/tools/gov/check_portability.py {paths|config|install}
+    python3 <config>/tools/gov/check_portability.py <mode> --help
+    python3 <config>/tools/gov/check_portability.py --help
 
 Modes (all read-only; the kit itself is never modified):
 
@@ -160,7 +177,7 @@ Exit status: 0 clean, 1 violation, 2 usage/environment error.
 """
 
 PATHS_HELP = """Mode paths:
-    python3 config/tools/gov/check_portability.py paths
+    python3 <config>/tools/gov/check_portability.py paths
 
   Hard failure (exit 1): the author's absolute-home literal in any scanned
   source file.  This is machine-specific and can never be portable.
@@ -187,7 +204,7 @@ PATHS_HELP = """Mode paths:
 """
 
 CONFIG_HELP = """Mode config:
-    python3 config/tools/gov/check_portability.py config
+    python3 <config>/tools/gov/check_portability.py config
 
   Checks the shipped JSON snapshots (exit 1 on any violation, 'file: reason'
   lines on stdout):
@@ -206,7 +223,7 @@ CONFIG_HELP = """Mode config:
 """
 
 INSTALL_HELP = """Mode install:
-    python3 config/tools/gov/check_portability.py install
+    python3 <config>/tools/gov/check_portability.py install
 
   Runs 'bash install.sh --target <mktemp -d>' (cwd = kit root) and requires:
 

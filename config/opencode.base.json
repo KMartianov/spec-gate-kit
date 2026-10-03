@@ -1,0 +1,50 @@
+{
+  "model": "opencode-go/deepseek-v4.1-flash",
+  "permission": {
+    "external_directory": {
+      "*": "deny",
+      "~/work/**": "allow",
+      "/tmp/opencode/**": "allow"
+    },
+    "bash": {
+      "*": "allow",
+      "sudo *": "deny",
+      "rm -rf /*": "deny",
+      "rm -rf ~/*": "deny",
+      "rm -rf /home/*": "deny",
+      "mkfs*": "deny",
+      "dd if=* of=/dev/*": "deny",
+      "chmod -R 777 *": "deny",
+      "git push --force*": "ask",
+      "git push -f*": "ask",
+      "git reset --hard*": "ask"
+    }
+  },
+  "mcp": {
+    "serena": {
+      "type": "local",
+      "command": ["serena", "start-mcp-server", "--context", "ide", "--project-from-cwd"],
+      "enabled": true
+    },
+    "jupyter": {
+      "type": "local",
+      "command": ["uvx", "jupyter-mcp-server@latest"],
+      "environment": {
+        "JUPYTER_URL": "http://127.0.0.1:8888",
+        "JUPYTER_TOKEN": "{env:JUPYTER_TOKEN}",
+        "ALLOW_IMG_OUTPUT": "true"
+      },
+      "enabled": true
+    },
+    "hf": { "type": "remote", "url": "https://huggingface.co/mcp", "enabled": true },
+    "arxiv": { "type": "local", "command": ["uvx", "arxiv-mcp-server"], "enabled": true },
+    "memory": {
+      "type": "local",
+      "command": ["npx", "-y", "@modelcontextprotocol/server-memory"],
+      "environment": { "MEMORY_FILE_PATH": "{env:HOME}/.local/share/opencode/memory.jsonl" },
+      "enabled": true
+    }
+  },
+  "plugin": ["oh-my-opencode-slim", "@tarquinen/opencode-dcp@latest"],
+  "lsp": true
+}

@@ -113,9 +113,20 @@ check_env
 echo "spec-gate-kit ${VERSION} -> ${TARGET}"
 mkdir -p "$TARGET"
 
+# Dev-artifact blacklist: these files are git-tracked in the kit but must never
+# ship to a deployed target (Python caches, pytest caches, the test suites).
+# Patterns are matched against the absolute paths returned by `find` below.
+SHIP_EXCLUDES=(
+  -not -path '*/__pycache__/*'
+  -not -name '*.pyc'
+  -not -path '*/.pytest_cache/*'
+  -not -path '*/bin/tests/*'
+  -not -path '*/plugins/__tests__/*'
+)
+
 while IFS= read -r f; do
   install_file "$f" "$TARGET/${f#"$ROOT"/}"
-done < <(find "$ROOT/config" -type f -not -path '*/__pycache__/*' -not -name '*.pyc')
+done < <(find "$ROOT/config" -type f "${SHIP_EXCLUDES[@]}")
 
 install_file "$ROOT/README.md" "$TARGET/README.md"
 install_file "$ROOT/VERSION"   "$TARGET/VERSION"
@@ -129,5 +140,6 @@ for p in config README.md VERSION .slim/spec; do
   [ -e "$TARGET/$p" ] || { echo "smoke: missing ${TARGET}/${p}" >&2; exit 1; }
 done
 python3 -m json.tool "$TARGET/config/opencode.json" >/dev/null
+python3 -m json.tool "$TARGET/config/opencode.base.json" >/dev/null
 python3 -m json.tool "$TARGET/config/oh-my-opencode-slim.json" >/dev/null
 echo "smoke: OK"

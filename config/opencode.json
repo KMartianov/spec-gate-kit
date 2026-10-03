@@ -4,11 +4,11 @@
   "permission": {
     "external_directory": {
       "*": "deny",
-      "~/Projects/**": "allow",
+      "~/work/**": "allow",
       "/tmp/opencode/**": "allow"
     },
     "bash": {
-      "*": "ask",
+      "*": "allow",
       "pwd": "allow",
       "ls *": "allow",
       "git status*": "allow",
@@ -34,9 +34,6 @@
       "mkfs*": "deny",
       "dd if=* of=/dev/*": "deny",
       "chmod -R 777 *": "deny",
-      "sh -c *": "deny",
-      "bash -c *": "deny",
-      "eval *": "deny",
       "git push --force*": "ask",
       "git push -f*": "ask",
       "git reset --hard*": "ask"
