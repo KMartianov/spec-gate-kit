@@ -1,0 +1,14 @@
+{
+  "check": "lifecycle-conflicts-p0-ts",
+  "cmd": "node --test config/plugins/__tests__/spec-gate.test.ts",
+  "exit_code": 0,
+  "started_at": "2026-11-29T15:03:05.200326+00:00",
+  "finished_at": "2026-11-29T15:03:07.052785+00:00",
+  "duration_s": 1.852,
+  "spec": ".slim/spec/lifecycle-conflicts-p0.md",
+  "spec_sha256": "8d18a18d9d7d309568ddcb74bbaee9fb08c0fe2ae19b44940cd1efff2cd1ab31",
+  "tail": "s)\nok 23 - 23. boot canary is written exactly once even when OPENCODE_SPEC_GATE=off (fresh process)\n  ---\n  duration_ms: 211.209264\n  type: 'test'\n  ...\n# Subtest: 24. legacy preamble is never rewritten; chain-start marker anchors it (fresh process)\nok 24 - 24. legacy preamble is never rewritten; chain-start marker anchors it (fresh process)\n  ---\n  duration_ms: 204.409094\n  type: 'test'\n  ...\n# Subtest: 25. audit-journal isolation guard: the real journal was not touched\nok 25 - 25. audit-journal isolation guard: the real journal was not touched\n  ---\n  duration_ms: 0.37253\n  type: 'test'\n  ...\n# Subtest: 26. OPENCODE_SPEC_GATE_AUDIT_FILE override redirects the journal (fresh process)\nok 26 - 26. OPENCODE_SPEC_GATE_AUDIT_FILE override redirects the journal (fresh process)\n  ---\n  duration_ms: 197.151679\n  type: 'test'\n  ...\n# Subtest: 27. a failed audit write is retryable: boot is not consumed and seq has no gap (fresh process)\nok 27 - 27. a failed audit write is retryable: boot is not consumed and seq has no gap (fresh process)\n  ---\n  duration_ms: 216.872078\n  type: 'test'\n  ...\n# Subtest: 28. .slim/drafts/** is writable without approval and grants no mandate\nok 28 - 28. .slim/drafts/** is writable without approval and grants no mandate\n  ---\n  duration_ms: 1.851474\n  type: 'test'\n  ...\n# Subtest: 29. docs/** stays blocked: drafts never open it, not even with GATE-OFF\nok 29 - 29. docs/** stays blocked: drafts never open it, not even with GATE-OFF\n  ---\n  duration_ms: 1.704599\n  type: 'test'\n  ...\n# Subtest: 30. .slim/spec/** remains writable without approval (spec-dir)\nok 30 - 30. .slim/spec/** remains writable without approval (spec-dir)\n  ---\n  duration_ms: 0.808894\n  type: 'test'\n  ...\n# Subtest: 31. drafts detection is path-based, not name-based\nok 31 - 31. drafts detection is path-based, not name-based\n  ---\n  duration_ms: 1.458132\n  type: 'test'\n  ...\n1..31\n# tests 31\n# suites 0\n# pass 31\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 1783.199529\n",
+  "git_head": "3761e99408fc7b3a8985d565dbcf101b1a1ecbdb",
+  "tree_dirty": false,
+  "scope_sha256": "390f33b69125f649d72420dfa2bad468a2dcf0d21395030ccdcf5996216de449"
+}

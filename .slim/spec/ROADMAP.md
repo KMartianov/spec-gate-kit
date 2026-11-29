@@ -10,9 +10,9 @@
 
 | Slug | Состояние | Назначение |
 |---|---|---|
-| `lifecycle-conflicts-p0` | draft | `spec-retire --done`, `--brief/--aging`, conflict-check при approval, `.slim/drafts/**`, `ARCH.md` policy |
+| — | — | активных контрактов нет; следующий — `freshness-p0` (draft ещё не создан) |
 
-## Очередь (после lifecycle-conflicts-p0)
+## Очередь
 
 | Slug | Назначение |
 |---|---|
@@ -24,6 +24,7 @@
 
 | Slug | Причина |
 |---|---|
+| `lifecycle-conflicts-p0` | завершён (HEAD 3761e99); retire/aging/conflicts/drafts отгружены |
 | `managed-supply-p0` | завершён (HEAD 4b70189); манифест поставки отгружен |
 | `audit-chain-p0` | завершён в 0.2.0; tamper-evident журнал отгружен |
 | `p0-portability-sprint` | завершён в 0.1.0/0.2.0; портируемое ядро выделено |

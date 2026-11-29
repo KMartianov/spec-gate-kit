@@ -1,0 +1,14 @@
+{
+  "check": "lifecycle-conflicts-p0-docs-lint",
+  "cmd": "python3 config/bin/docs-lint --spec lifecycle-conflicts-p0",
+  "exit_code": 0,
+  "started_at": "2026-11-29T15:03:07.208859+00:00",
+  "finished_at": "2026-11-29T15:03:07.312482+00:00",
+  "duration_s": 0.104,
+  "spec": ".slim/spec/lifecycle-conflicts-p0.md",
+  "spec_sha256": "8d18a18d9d7d309568ddcb74bbaee9fb08c0fe2ae19b44940cd1efff2cd1ab31",
+  "tail": "",
+  "git_head": "3761e99408fc7b3a8985d565dbcf101b1a1ecbdb",
+  "tree_dirty": false,
+  "scope_sha256": "390f33b69125f649d72420dfa2bad468a2dcf0d21395030ccdcf5996216de449"
+}
