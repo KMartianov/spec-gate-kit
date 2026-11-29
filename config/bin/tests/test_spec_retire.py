@@ -13,12 +13,18 @@ $$
 \begin{aligned}
 &\text{target} \in \text{active contracts (not index/undeclared/archive)} \\
 &\text{state} = \text{DONE} \ \lor\ \texttt{--force} \\
+&\text{state} \ne \text{INVALID} \quad (\texttt{--force}\ \text{does not override}) \\
 &\text{retention} = \text{task} \ \lor\ \texttt{--force} \\
 &\neg\,\text{linked worktree} \ \lor\ \texttt{--in-lane} \\
 &\text{archive}/<\text{slug}>.md \notin \text{filesystem} \\
 &\Rightarrow \operatorname{os.replace}\bigl(\text{spec}, \text{archive}/<\text{slug}>.md\bigr)
 \end{aligned}
 $$
+
+``--done`` and ``--force`` are mutually exclusive (exit 2).  On success the
+printed ``deny`` set is the one that stops applying: the valid approval
+record's additive ``scope_deny`` wins, else the spec's ``scope`` fence is read;
+an empty set is printed as ``deny: (none)`` and as ``"deny": []`` in JSON.
 
 The approval record and ``verify/**`` stay byte-identical (retire без delete),
 and the archived file is inactive: readers ignore it by location.
@@ -127,13 +133,14 @@ def make_repo(
     name: str = "proj",
     status: str | None = "draft",
     retention: str | None = None,
+    scope: str | None = SCOPE_OK,
 ) -> Path:
     """A throwaway git repository with one committed contract (alpha)."""
     root = tmp_path / name
     (root / ".slim" / "spec").mkdir(parents=True)
     (root / "src").mkdir()
     (root / "src" / "common.py").write_text("# common\n", encoding="utf-8")
-    write_spec(root, "alpha", status=status, retention=retention)
+    write_spec(root, "alpha", status=status, retention=retention, scope=scope)
     git(root, "init", "-q")
     commit_all(root)
     return root
@@ -206,15 +213,35 @@ def approve_and_pass(root: Path, approvals: Path, spec: Path) -> None:
 
 
 def make_done(
-    tmp_path: Path, *, retention: str | None = None, name: str = "proj"
+    tmp_path: Path,
+    *,
+    retention: str | None = None,
+    name: str = "proj",
+    scope: str | None = SCOPE_OK,
 ) -> tuple[Path, Path, Path]:
     """(root, spec, approvals) of a contract whose derived state is DONE."""
-    root = make_repo(tmp_path, name=name, retention=retention)
+    root = make_repo(tmp_path, name=name, retention=retention, scope=scope)
     approvals = tmp_path / f"{name}-approvals"
     spec = root / ".slim" / "spec" / "alpha.md"
     approve_and_pass(root, approvals, spec)
     assert spec_scope.contract_state(root, spec, approvals) == "DONE"
     return root, spec, approvals
+
+
+def record_file(approvals: Path, root: Path) -> Path:
+    """The single record file of the fixture store."""
+    matches = sorted((approvals / spec_scope.root_hash(root.resolve())).glob("*.json"))
+    assert len(matches) == 1, matches
+    return matches[0]
+
+
+def set_record_scope_deny(record: Path, deny: list[str]) -> None:
+    """Add the additive §3.4 ``scope_deny`` field to a valid record."""
+    payload = json.loads(record.read_text(encoding="utf-8"))
+    payload["scope_deny"] = deny
+    record.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 def run(root: Path, approvals: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -565,6 +592,7 @@ def test_json_dry_run_payload(tmp_path: Path) -> None:
         "from": str(spec.resolve()),
         "to": str(archive.resolve()),
         "moved": False,
+        "deny": [],
     }
     assert spec.is_file() and not archive.exists()
 
@@ -583,8 +611,147 @@ def test_json_success_payload(tmp_path: Path) -> None:
     assert payload["from"] == str(spec.resolve())
     assert payload["to"] == str(archive.resolve())
     assert payload["moved"] is True
-    assert set(payload) == {"slug", "state", "retention", "from", "to", "moved"}
+    assert payload["deny"] == []
+    assert set(payload) == {"slug", "state", "retention", "from", "to", "moved", "deny"}
     assert archive.is_file()
+
+
+# ---------------------------------------------------------------------------
+# The deny set that stops applying (spec §3.8)
+# ---------------------------------------------------------------------------
+
+DENY_SCOPE = '{"allow": ["src/**"], "deny": ["docs/**", "config/command/**"]}'
+
+
+def test_success_prints_the_deny_set_of_the_spec_fence(tmp_path: Path) -> None:
+    root, spec, approvals = make_done(tmp_path, scope=DENY_SCOPE)
+
+    result = run(root, approvals, "alpha")
+
+    assert result.returncode == 0, result.stderr
+    assert "deny: docs/**, config/command/**" in result.stdout
+    assert "stops applying" in result.stdout
+    assert archive_path(spec).is_file()
+
+
+def test_dry_run_prints_the_deny_set_without_writing(tmp_path: Path) -> None:
+    root, spec, approvals = make_done(tmp_path, scope=DENY_SCOPE)
+
+    result = run(root, approvals, "alpha", "--dry-run")
+
+    assert result.returncode == 0, result.stderr
+    assert "would retire alpha" in result.stdout
+    assert "deny: docs/**, config/command/**" in result.stdout
+    assert spec.is_file() and not archive_path(spec).exists()
+
+
+def test_deny_set_prefers_the_valid_approval_record(tmp_path: Path) -> None:
+    root, _spec, approvals = make_done(tmp_path)  # the fence itself denies nothing
+    set_record_scope_deny(record_file(approvals, root), ["evidence/**", "*.db"])
+
+    result = run(root, approvals, "alpha", "--dry-run", "--json")
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["deny"] == ["evidence/**", "*.db"]
+
+
+def test_approval_deny_wins_over_the_spec_fence(tmp_path: Path) -> None:
+    root, _spec, approvals = make_done(tmp_path, scope=DENY_SCOPE)
+    set_record_scope_deny(record_file(approvals, root), ["approvals-only/**"])
+
+    result = run(root, approvals, "alpha", "--dry-run", "--json")
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["deny"] == ["approvals-only/**"]
+
+
+def test_no_deny_prints_none(tmp_path: Path) -> None:
+    root, _spec, approvals = make_done(tmp_path, scope='{"allow": ["src/**"], "deny": []}')
+
+    human = run(root, approvals, "alpha", "--dry-run")
+    payload = json.loads(run(root, approvals, "alpha", "--dry-run", "--json").stdout)
+
+    assert human.returncode == 0, human.stderr
+    assert "deny: (none)" in human.stdout
+    assert payload["deny"] == []
+
+
+def test_force_without_a_valid_approval_prints_the_fence_deny(tmp_path: Path) -> None:
+    root = make_repo(tmp_path, scope=DENY_SCOPE)
+    approvals = tmp_path / "approvals"
+
+    result = run(root, approvals, "alpha", "--force", "--dry-run", "--json")
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["state"] == "SPEC_DESIGN"
+    assert payload["deny"] == ["docs/**", "config/command/**"]
+
+
+# ---------------------------------------------------------------------------
+# --done/--force exclusivity and the INVALID hard refusal
+# ---------------------------------------------------------------------------
+
+
+def test_done_and_force_are_mutually_exclusive(tmp_path: Path) -> None:
+    root, spec, approvals = make_done(tmp_path)
+
+    result = run(root, approvals, "alpha", "--done", "--force")
+
+    assert result.returncode == 2
+    assert "mutually exclusive" in result.stderr
+    assert "--done" in result.stderr and "--force" in result.stderr
+    assert spec.is_file() and not archive_path(spec).exists()
+
+
+def test_done_and_force_are_refused_for_a_draft_too(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+
+    result = run(root, approvals, "alpha", "--force", "--done")
+
+    assert result.returncode == 2
+    assert "mutually exclusive" in result.stderr
+    assert (root / ".slim" / "spec" / "alpha.md").is_file()
+
+
+BROKEN_DODS = [
+    ("{not json", "invalid 'dod' block JSON"),
+    (
+        '{"checks": [{"id": "a", "cmd": "true"}, {"id": "a", "cmd": "true"}]}',
+        "duplicate",
+    ),
+    ('{"checks": [{"id": "../../escape", "cmd": "true"}]}', "unsafe dod check id"),
+]
+
+
+@pytest.mark.parametrize(("dod_body", "fragment"), BROKEN_DODS)
+def test_invalid_contract_is_refused(tmp_path: Path, dod_body: str, fragment: str) -> None:
+    root = make_repo(tmp_path)
+    spec = write_spec(root, "alpha", dod_body=dod_body)
+    approvals = tmp_path / "approvals"
+    assert spec_scope.contract_state(root, spec, approvals) == "INVALID"
+
+    result = run(root, approvals, "alpha")
+
+    assert result.returncode == 2
+    assert "INVALID" in result.stderr
+    assert fragment in result.stderr
+    assert spec.is_file() and not archive_path(spec).exists()
+
+
+@pytest.mark.parametrize(("dod_body", "fragment"), BROKEN_DODS)
+def test_force_does_not_override_invalid(tmp_path: Path, dod_body: str, fragment: str) -> None:
+    root = make_repo(tmp_path)
+    spec = write_spec(root, "alpha", dod_body=dod_body)
+    approvals = tmp_path / "approvals"
+
+    result = run(root, approvals, "alpha", "--force")
+
+    assert result.returncode == 2
+    assert "INVALID" in result.stderr and "--force" in result.stderr
+    assert fragment in result.stderr
+    assert spec.is_file() and not archive_path(spec).exists()
 
 
 # ---------------------------------------------------------------------------
@@ -643,6 +810,25 @@ def test_unknown_option_exits_1(tmp_path: Path) -> None:
 
     assert result.returncode == 1
     assert "unknown option" in result.stderr
+
+
+def test_approvals_dir_requires_a_value(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
+
+    for extra in (["--approvals-dir"], ["--approvals-dir="]):
+        result = subprocess.run(
+            [sys.executable, str(CLI), "alpha", *extra],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 1, (extra, result.stdout, result.stderr)
+        assert "--approvals-dir" in result.stderr, extra
+    assert (root / ".slim" / "spec" / "alpha.md").is_file()
 
 
 def test_help_exits_0(tmp_path: Path) -> None:

@@ -233,7 +233,7 @@ def test_broken_scope_form_is_error(ws: Path, scope: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# E3 -- dod block shape and the id rule (verbatim dod-run:248)
+# E3 -- dod block shape and the id rule (spec_scope.dod_checks_strict)
 # ---------------------------------------------------------------------------
 
 
@@ -272,7 +272,7 @@ def test_malformed_dod_is_error(ws: Path, dod_body: str) -> None:
     ("check_id", "ok"),
     [
         ("smoke", True),
-        ("a.b", True),  # a dot INSIDE an id is legal (dod-run:248)
+        ("a.b", True),  # a dot INSIDE an id is legal (DOD_ID_RE)
         ("a-b_c.d", True),
         (".", False),
         ("..", False),
@@ -739,6 +739,228 @@ def test_invalid_policy_is_warning(ws: Path) -> None:
     assert [w["check"] for w in payload["warnings"]] == ["preflight-policy"]
     assert payload["warnings"][0]["file"] == "ARCH.md"
     assert "retention.default" in payload["warnings"][0]["message"]
+
+
+# ---------------------------------------------------------------------------
+# gate-integrity-p0: invalid-check / pattern-shadow / no-git (spec §3.5, §3.9)
+# ---------------------------------------------------------------------------
+
+
+def test_unsafe_id_is_one_error(ws: Path) -> None:
+    """E3 and the conflict scan share the id rule: one defect, one finding."""
+    root = make_project(ws)
+    old = write_spec(
+        root,
+        "old",
+        status="approved",
+        scope='{"allow": ["lib/**"], "deny": []}',
+        dod_body=dod(("old-check", "true")),
+    )
+    write_spec(
+        root,
+        "new",
+        scope='{"allow": ["src/**"], "deny": []}',
+        dod_body=dod(("../escape", "true")),
+    )
+    write_record(root, old)
+
+    result = run(root)
+
+    assert result.returncode == 1, result.stdout
+    payload = report_of(run(root, "--json"))
+    assert [e["check"] for e in payload["errors"]] == ["preflight-dod"]
+    message = payload["errors"][0]["message"]
+    assert "unsafe dod check id" in message
+    assert "path separator" in message
+    assert payload["errors"][0]["file"] == ".slim/spec/new.md"
+
+
+def test_pattern_shadow_warning_for_untracked_path(ws: Path) -> None:
+    root = make_project(ws)
+    old = write_spec(
+        root,
+        "old",
+        status="approved",
+        scope='{"allow": ["lib/**"], "deny": ["src/new/**"]}',
+        dod_body=dod(("old-check", "true")),
+    )
+    write_spec(
+        root,
+        "new",
+        scope='{"allow": ["src/new/**"], "deny": []}',
+        dod_body=dod(("new-check", "true")),
+    )
+    write_record(root, old)
+    assert not (root / "src" / "new").exists()
+
+    result = run(root)
+
+    assert result.returncode == 0, result.stdout
+    payload = report_of(run(root, "--json"))
+    assert payload["errors"] == []
+    shadows = [w for w in payload["warnings"] if w["check"] == "preflight-pattern-shadow"]
+    assert len(shadows) == 1
+    assert shadows[0]["file"] == "src/new/**"
+    assert "src/new/**" in shadows[0]["message"]
+    assert "not proof" in shadows[0]["message"]
+    assert ".slim/spec/old.md" in shadows[0]["message"]
+
+
+def test_pattern_shadow_yields_to_tracked_deny_shadow(ws: Path) -> None:
+    root = make_project(ws)
+    (root / "src" / "new").mkdir()
+    (root / "src" / "new" / "feature.py").write_text("# feature\n", encoding="utf-8")
+    git(root, "add", "-A")
+    old = write_spec(
+        root,
+        "old",
+        status="approved",
+        scope='{"allow": ["lib/**"], "deny": ["src/new/**"]}',
+        dod_body=dod(("old-check", "true")),
+    )
+    write_spec(
+        root,
+        "new",
+        scope='{"allow": ["src/new/**"], "deny": []}',
+        dod_body=dod(("new-check", "true")),
+    )
+    write_record(root, old)
+
+    result = run(root)
+
+    assert result.returncode == 1, result.stdout
+    payload = report_of(run(root, "--json"))
+    assert [e["check"] for e in payload["errors"]] == ["preflight-deny-shadow"]
+    assert payload["errors"][0]["file"] == "src/new/feature.py"
+    assert [w for w in payload["warnings"] if w["check"] == "preflight-pattern-shadow"] == []
+
+
+def test_conflict_check_unavailable_warning_without_git(ws: Path) -> None:
+    root = ws / "nogit"
+    (root / ".slim" / "spec").mkdir(parents=True)
+    old = write_spec(
+        root,
+        "old",
+        status="approved",
+        scope='{"allow": ["src/**"], "deny": []}',
+        dod_body=dod(("old-check", "true")),
+    )
+    write_spec(
+        root, "new", scope='{"allow": ["src/**"], "deny": []}', dod_body=dod(("new-check", "true"))
+    )
+    write_record(root, old)
+
+    result = run(root)
+
+    assert result.returncode == 0, result.stdout
+    payload = report_of(run(root, "--json"))
+    assert payload["errors"] == []
+    unavailable = [w for w in payload["warnings"] if w["check"] == "preflight-conflict-check"]
+    assert len(unavailable) == 1  # project-wide: reported once, not per candidate
+    assert unavailable[0]["file"] == "."
+    assert "git ls-files" in unavailable[0]["message"]
+
+
+def test_no_git_without_approval_does_not_warn(ws: Path) -> None:
+    root = ws / "nogit"
+    (root / ".slim" / "spec").mkdir(parents=True)
+    write_spec(root, "alpha", scope='{"allow": ["src/**"], "deny": []}')
+
+    payload = report_of(run(root, "--json"))
+
+    assert payload["errors"] == []
+    assert payload["warnings"] == []
+
+
+# ---------------------------------------------------------------------------
+# W -- the drafts zone must be gitignored (spec §3.7)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("draft_name", [None, "scratch.md"])
+def test_drafts_zone_without_ignore_warns(ws: Path, draft_name: str | None) -> None:
+    root = make_project(ws)
+    write_spec(root, "alpha")
+    drafts = root / ".slim" / "drafts"
+    drafts.mkdir()
+    if draft_name is not None:
+        (drafts / draft_name).write_text("# draft\n", encoding="utf-8")
+    before = snapshot(root)
+
+    result = run(root)
+
+    assert result.returncode == 0, result.stdout  # WARNING, never an ERROR
+    assert "WARN: .slim/drafts: [preflight-drafts-ignore]" in result.stdout
+    payload = report_of(run(root, "--json"))
+    assert payload["errors"] == []
+    drafts_warnings = [w for w in payload["warnings"] if w["check"] == "preflight-drafts-ignore"]
+    assert len(drafts_warnings) == 1
+    assert drafts_warnings[0]["file"] == ".slim/drafts"
+    assert "tree dirty" in drafts_warnings[0]["message"]
+    assert ".gitignore" in drafts_warnings[0]["message"]
+
+    # Project-level: also present when linting a single contract.
+    selected = report_of(run(root, "--spec", "alpha", "--json"))
+    assert [w["check"] for w in selected["warnings"]] == ["preflight-drafts-ignore"]
+
+    # The `git check-ignore` probe is read-only: not a byte under the root moved.
+    assert snapshot(root) == before
+
+
+def test_drafts_zone_ignored_is_quiet(ws: Path) -> None:
+    root = make_project(ws)
+    write_spec(root, "alpha")
+    (root / ".gitignore").write_text(".slim/drafts/\n", encoding="utf-8")
+    drafts = root / ".slim" / "drafts"
+    drafts.mkdir()
+    (drafts / "scratch.md").write_text("# draft\n", encoding="utf-8")
+
+    payload = report_of(run(root, "--json"))
+
+    assert payload["errors"] == []
+    assert payload["warnings"] == []
+    assert run(root).returncode == 0
+
+
+def test_drafts_zone_file_glob_ignore_is_quiet(ws: Path) -> None:
+    """`.slim/drafts/*` ignores draft files even though the dir itself is not."""
+    root = make_project(ws)
+    write_spec(root, "alpha")
+    (root / ".gitignore").write_text(".slim/drafts/*\n", encoding="utf-8")
+    drafts = root / ".slim" / "drafts"
+    drafts.mkdir()
+    (drafts / "scratch.md").write_text("# draft\n", encoding="utf-8")
+
+    payload = report_of(run(root, "--json"))
+
+    assert payload["warnings"] == []
+
+
+def test_drafts_zone_without_git_does_not_warn(ws: Path) -> None:
+    root = ws / "nogit"
+    (root / ".slim" / "spec").mkdir(parents=True)
+    write_spec(root, "alpha")
+    (root / ".slim" / "drafts").mkdir()
+
+    payload = report_of(run(root, "--json"))
+
+    assert payload["errors"] == []
+    assert payload["warnings"] == []  # cannot verify without git: no guess
+    assert run(root).returncode == 0
+
+
+def test_drafts_warning_is_once_per_project(ws: Path) -> None:
+    root = make_project(ws)
+    write_spec(root, "alpha", scope=None)
+    write_spec(root, "beta", scope=None)
+    (root / ".slim" / "drafts").mkdir()
+    (root / ".slim" / "drafts" / "scratch.md").write_text("# draft\n", encoding="utf-8")
+
+    payload = report_of(run(root, "--json"))
+
+    checks = [w["check"] for w in payload["warnings"]]
+    assert checks.count("preflight-drafts-ignore") == 1  # project-level, not per contract
+    assert checks.count("preflight-scope") == 2  # per-contract warnings still repeat
 
 
 def test_valid_policy_has_no_warning(ws: Path) -> None:

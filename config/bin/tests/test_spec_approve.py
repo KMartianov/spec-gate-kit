@@ -5,6 +5,15 @@ Every invocation passes ``--approvals-dir <tmp>/approvals`` so the real
 build a throwaway git repository because ``approval_conflicts`` compares
 *candidates with valid approvals over tracked files*; without git there is
 nothing to compare.  Stdlib only (plus pytest for the runner).
+
+The approval-truthfulness cases of the approved contract ``gate-integrity-p0``
+(§3.4, §3.5, §3.9, §3.10) live in the second half: ``unchanged`` needs a valid
+record, an edited approved spec is refused until ``--restamp`` (which prints a
+diff), a text-approved spec without a record is ``recorded`` (single) or
+``needs-record`` (bulk, exit 3, unless ``--record-missing``), duplicate
+``scope``/``dod`` fences and unsafe ``dod`` ids are hard refusals, a failed
+record write restores the spec bytes, and the record schema carries the
+additive §3.4 fields.
 """
 
 from __future__ import annotations
@@ -16,11 +25,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 BIN = Path(__file__).resolve().parents[1]  # config/bin (repo-local, never the live machine)
 CLI = BIN / "spec-approve"
 
 SCOPE_OK = '{"allow": ["src/**"], "deny": []}'
 DOD_OK = '{"checks": [{"id": "smoke", "cmd": "true"}]}'
+STAMP = "2020-01-01T00:00:00+00:00"
 
 GIT_ENV = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
 
@@ -45,6 +57,7 @@ def make_spec(
     scope: str | None = SCOPE_OK,
     dod: str | None = DOD_OK,
     approved: str | None = None,
+    retention: str | None = None,
     status_line: bool = True,
 ) -> Path:
     """Build a minimal spec carrying a status line, a scope fence and a dod fence."""
@@ -53,6 +66,8 @@ def make_spec(
         lines.append(f"- **Статус спецификации:** {token}   <!-- draft | approved -->")
         if approved is not None:
             lines.append(f"- **Утверждено:** {approved} (human)")
+        if retention is not None:
+            lines.append(f"- **Retention:** `{retention}`")
     lines.append("")
     if scope is not None:
         lines.extend(["```scope", scope, "```", ""])
@@ -61,6 +76,18 @@ def make_spec(
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
+
+
+def edit_text(path: Path, old: str, new: str) -> None:
+    """Replace one exact fragment in a file; the fragment must be present."""
+    text = path.read_text(encoding="utf-8")
+    assert old in text, (old, text)
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
+def append_text(path: Path, extra: str) -> None:
+    """Append a fragment to a file (used to build ambiguous fence layouts)."""
+    path.write_text(path.read_text(encoding="utf-8") + extra, encoding="utf-8")
 
 
 def run(project: Path, approvals: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -76,6 +103,17 @@ def records(approvals: Path) -> list[Path]:
     if not approvals.exists():
         return []
     return sorted(approvals.rglob("*.json"))
+
+
+def record_for(approvals: Path, suffix: str) -> tuple[Path, dict]:
+    """The one record naming a spec (path suffix), parsed."""
+    found = [
+        path
+        for path in records(approvals)
+        if json.loads(path.read_text(encoding="utf-8"))["spec"].endswith(suffix)
+    ]
+    assert len(found) == 1, [str(path) for path in found]
+    return found[0], json.loads(found[0].read_text(encoding="utf-8"))
 
 
 def record_root_hash(project: Path) -> str:
@@ -408,7 +446,7 @@ def test_all_bulk(tmp_path: Path) -> None:
     c3 = make_spec(
         spec_dir / "c3.md",
         token="`approved`",
-        approved="2020-01-01T00:00:00+00:00",
+        approved=STAMP,
         dod='{"checks": [{"id": "c3-check", "cmd": "true"}]}',
     )
     make_spec(spec_dir / "ROADMAP.md", token="`roadmap`")
@@ -417,12 +455,26 @@ def test_all_bulk(tmp_path: Path) -> None:
 
     result = run(project, approvals, "--all")
 
-    assert result.returncode == 0, result.stderr
+    # c3 is text-approved but has no record: bulk never records that implicitly
+    # (spec §3.4), so the run is partial (exit 3) and c3 is left alone.
+    assert result.returncode == 3, result.stderr
     assert "`approved`" in c1.read_text(encoding="utf-8")
     assert "`approved`" in c2.read_text(encoding="utf-8")
     assert sha_file(c3) == c3_before
+    assert "skipped c3 (needs record" in result.stdout
     assert "ROADMAP" in result.stdout
     assert "summary:" in result.stdout
+    assert len(records(approvals)) == 2
+
+    recorded = run(project, approvals, "--all", "--record-missing")
+
+    assert recorded.returncode == 0, recorded.stderr
+    assert "recorded c3" in recorded.stdout
+    assert sha_file(c3) == c3_before
+    assert len(records(approvals)) == 3
+    _record_file, c3_record = record_for(approvals, "/c3.md")
+    assert c3_record["approved_at"] == STAMP
+    assert c3_record["spec_sha256"] == sha_file(c3)
 
 
 # ---------------------------------------------------------------------------
@@ -516,7 +568,7 @@ def test_deny_shadow_refuses_both_directions(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 17. allow/allow overlap warns but does not block; record schema is unchanged
+# 17. allow/allow overlap warns but does not block; record schema is additive
 # ---------------------------------------------------------------------------
 
 
@@ -541,6 +593,7 @@ def test_shared_writer_warns_but_allows(tmp_path: Path) -> None:
     assert len(found) == 2
     for record_file in found:
         record = json.loads(record_file.read_text(encoding="utf-8"))
+        # Frozen core keys plus the additive §3.4 fields (readers ignore them).
         assert set(record) == {
             "root",
             "spec",
@@ -548,6 +601,11 @@ def test_shared_writer_warns_but_allows(tmp_path: Path) -> None:
             "task",
             "approved_by",
             "approved_at",
+            "previous_sha256",
+            "scope_allow",
+            "scope_deny",
+            "dod_ids",
+            "retention",
         }
 
 
@@ -651,6 +709,9 @@ def test_all_aborts_on_intra_batch_conflict(tmp_path: Path) -> None:
 
     assert result.returncode == 2, result.stdout
     assert "deny-shadow" in result.stderr
+    # A tracked file decides this pair precisely, so the static-prefix warning
+    # is suppressed (the same rule `approval_conflicts` applies, §3.9).
+    assert "pattern-shadow" not in result.stderr
     assert "nothing was approved" in result.stderr
     assert sha_file(left) == left_before
     assert sha_file(right) == right_before
@@ -681,6 +742,92 @@ def test_all_aborts_on_intra_batch_dod_collision(tmp_path: Path) -> None:
     assert sha_file(left) == left_before
     assert sha_file(right) == right_before
     assert records(approvals) == []
+
+
+def test_all_warns_on_intra_batch_pattern_shadow(tmp_path: Path) -> None:
+    """A new/untracked zone two drafts disagree on is a warning, not a block.
+
+    No tracked file lives under ``src/new/``, so the precise tracked-file check
+    decides nothing; the candidate-vs-candidate static-prefix heuristic (spec
+    §3.9) must still surface the ``old deny`` / ``new allow`` collision.
+    """
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+    spec_dir = root / ".slim" / "spec"
+    old = make_spec(
+        spec_dir / "old.md",
+        scope='{"allow": ["lib/**"], "deny": ["src/new/**"]}',
+        dod='{"checks": [{"id": "old-check", "cmd": "true"}]}',
+    )
+    new = make_spec(
+        spec_dir / "new.md",
+        scope='{"allow": ["src/new/**"], "deny": []}',
+        dod='{"checks": [{"id": "new-check", "cmd": "true"}]}',
+    )
+
+    result = run(root, approvals, "--all")
+
+    assert result.returncode == 0, result.stderr
+    assert "pattern-shadow" in result.stderr
+    # `spec_files` is name-sorted, so the pre-scan compares (left=new, right=old)
+    # and reports the left allow against the right deny.
+    assert "left allow 'src/new/**' and right deny 'src/new/**'" in result.stderr
+    assert "not proof" in result.stderr
+    assert "`approved`" in old.read_text(encoding="utf-8")
+    assert "`approved`" in new.read_text(encoding="utf-8")
+    assert len(records(approvals)) == 2
+
+
+def test_all_pair_pattern_shadow_keeps_the_shared_limits(tmp_path: Path) -> None:
+    """Governance zones and magic-first patterns never emit a pair warning.
+
+    Same limits as ``approval_conflicts`` (§3.9): ``.slim/spec/**`` /
+    ``verify/**`` are conflict-exempt, and a pattern whose static prefix is
+    empty (``**/feature/**``) matches anything, so it is skipped.
+    """
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+    spec_dir = root / ".slim" / "spec"
+    make_spec(
+        spec_dir / "old.md",
+        scope='{"allow": ["lib/**"], "deny": [".slim/spec/**", "**/feature/**"]}',
+        dod='{"checks": [{"id": "old-check", "cmd": "true"}]}',
+    )
+    make_spec(
+        spec_dir / "new.md",
+        scope='{"allow": [".slim/spec/**", "**/feature/**"], "deny": []}',
+        dod='{"checks": [{"id": "new-check", "cmd": "true"}]}',
+    )
+
+    result = run(root, approvals, "--all")
+
+    assert result.returncode == 0, result.stderr
+    assert "pattern-shadow" not in result.stderr
+    assert len(records(approvals)) == 2
+
+
+def test_all_pair_pattern_shadow_without_git(tmp_path: Path) -> None:
+    """With no ``git ls-files`` output the pair warning still fires (soft)."""
+    project = tmp_path / "proj"  # not a git repository: zero tracked files
+    spec_dir = project / ".slim" / "spec"
+    make_spec(
+        spec_dir / "old.md",
+        scope='{"allow": ["lib/**"], "deny": ["src/new/**"]}',
+        dod='{"checks": [{"id": "old-check", "cmd": "true"}]}',
+    )
+    make_spec(
+        spec_dir / "new.md",
+        scope='{"allow": ["src/new/**"], "deny": []}',
+        dod='{"checks": [{"id": "new-check", "cmd": "true"}]}',
+    )
+    approvals = tmp_path / "approvals"
+
+    result = run(project, approvals, "--all")
+
+    assert result.returncode == 0, result.stderr
+    assert "conflict-check-unavailable" in result.stderr
+    assert "pattern-shadow" in result.stderr
+    assert len(records(approvals)) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -755,3 +902,430 @@ def test_help_mentions_include_done() -> None:
     assert result.returncode == 0
     assert "--include-done" in result.stdout
     assert "deny-shadow" in result.stdout
+
+
+def test_help_mentions_record_missing() -> None:
+    result = subprocess.run(
+        [sys.executable, str(CLI), "--help"], capture_output=True, text=True
+    )
+
+    assert result.returncode == 0
+    assert "--record-missing" in result.stdout
+    assert "needs-record" in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# 23. unchanged requires a valid record; the record bytes never move
+# ---------------------------------------------------------------------------
+
+
+def test_unchanged_keeps_record_bytes_and_stamp(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    spec = make_spec(project / ".slim" / "spec" / "alpha.md")
+    approvals = tmp_path / "approvals"
+
+    assert run(project, approvals, "alpha").returncode == 0
+    record_file, record = record_for(approvals, "/alpha.md")
+    record_bytes = record_file.read_bytes()
+    spec_bytes = spec.read_bytes()
+
+    second = run(project, approvals, "--all")
+
+    assert second.returncode == 0, second.stderr
+    assert "unchanged alpha" in second.stdout
+    assert spec.read_bytes() == spec_bytes
+    assert record_file.read_bytes() == record_bytes
+    assert (
+        json.loads(record_file.read_text(encoding="utf-8"))["approved_at"]
+        == record["approved_at"]
+    )
+
+
+# ---------------------------------------------------------------------------
+# 24. edited approved spec: --all refuses, --restamp prints a diff and records
+# ---------------------------------------------------------------------------
+
+
+def test_edited_approved_bulk_refuses_without_restamp(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    spec = make_spec(project / ".slim" / "spec" / "alpha.md")
+    approvals = tmp_path / "approvals"
+    assert run(project, approvals, "alpha").returncode == 0
+    record_file, record = record_for(approvals, "/alpha.md")
+    record_bytes = record_file.read_bytes()
+
+    # The human approved ``src/**``; the agent silently widened it to ``lib/**``
+    # while keeping the approved token and stamp.  Text proves nothing.
+    edit_text(spec, '"allow": ["src/**"]', '"allow": ["lib/**"]')
+    edited_bytes = spec.read_bytes()
+
+    result = run(project, approvals, "--all")
+
+    assert result.returncode == 2, result.stdout
+    assert "previous_sha256" in result.stderr
+    assert record["spec_sha256"] in result.stderr
+    assert "scope.allow" in result.stderr
+    assert "lib/**" in result.stderr
+    assert "dod ids" in result.stderr
+    assert "Retention: task" in result.stderr
+    assert "restamp" in result.stderr
+    assert spec.read_bytes() == edited_bytes
+    assert record_file.read_bytes() == record_bytes
+
+
+def test_edited_approved_restamp_prints_diff_and_records(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    spec = make_spec(project / ".slim" / "spec" / "alpha.md")
+    approvals = tmp_path / "approvals"
+    assert run(project, approvals, "alpha").returncode == 0
+    _record_file, first = record_for(approvals, "/alpha.md")
+
+    edit_text(spec, '"allow": ["src/**"]', '"allow": ["lib/**"]')
+
+    result = run(project, approvals, "--all", "--restamp")
+
+    assert result.returncode == 0, result.stderr
+    assert "restamped alpha" in result.stdout
+    assert "restamp review for alpha.md" in result.stdout
+    assert "@@" in result.stdout  # unified diff hunk header
+    assert "lib/**" in result.stdout
+    assert "src/**" in result.stdout  # the previous mandate, for comparison
+    assert "(was" in result.stdout
+    assert "stale" in result.stderr.lower()
+    found = records(approvals)
+    assert len(found) == 1  # the same record file was replaced atomically
+    _record_file, record = record_for(approvals, "/alpha.md")
+    assert record["spec_sha256"] == sha_file(spec)
+    assert record["previous_sha256"] == first["spec_sha256"]
+    assert record["scope_allow"] == ["lib/**"]
+    assert record["approved_at"] != first["approved_at"]
+
+
+# ---------------------------------------------------------------------------
+# 25. text-approved spec without a record: recorded (single) / needs-record (bulk)
+# ---------------------------------------------------------------------------
+
+
+def test_text_approved_without_record_single_records(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    spec = make_spec(
+        project / ".slim" / "spec" / "alpha.md",
+        token="`approved`",
+        approved=STAMP,
+    )
+    approvals = tmp_path / "approvals"
+    before = spec.read_bytes()
+
+    result = run(project, approvals, "alpha")
+
+    assert result.returncode == 0, result.stderr
+    assert "recorded approval for the current bytes" in result.stdout
+    assert spec.read_bytes() == before  # the spec is never touched
+    _record_file, record = record_for(approvals, "/alpha.md")
+    assert record["spec_sha256"] == sha_file(spec)
+    assert record["approved_at"] == STAMP  # the claimed stamp is kept, not `now`
+    assert record["previous_sha256"] is None
+    assert record["scope_allow"] == ["src/**"]
+    assert record["dod_ids"] == ["smoke"]
+    assert record["retention"] == "task"
+
+
+def test_text_approved_without_record_bulk_needs_record(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    spec = make_spec(
+        project / ".slim" / "spec" / "alpha.md",
+        token="`approved`",
+        approved=STAMP,
+    )
+    approvals = tmp_path / "approvals"
+    before = spec.read_bytes()
+
+    result = run(project, approvals, "--all")
+
+    assert result.returncode == 3, result.stdout
+    assert "skipped alpha (needs record" in result.stdout
+    assert "--record-missing" in result.stdout
+    assert records(approvals) == []
+    assert spec.read_bytes() == before
+
+    changed = run(project, approvals, "--changed")
+
+    assert changed.returncode == 3, changed.stdout
+    assert "needs record" in changed.stdout
+    assert records(approvals) == []
+
+    recorded = run(project, approvals, "--all", "--record-missing")
+
+    assert recorded.returncode == 0, recorded.stderr
+    assert "recorded alpha" in recorded.stdout
+    assert spec.read_bytes() == before
+    assert len(records(approvals)) == 1
+
+
+# ---------------------------------------------------------------------------
+# 26. duplicate scope/dod fences: refused with line numbers
+# ---------------------------------------------------------------------------
+
+
+def fence_lines(spec: Path, info: str) -> list[int]:
+    opener = "```" + info
+    return [
+        number
+        for number, line in enumerate(spec.read_text(encoding="utf-8").splitlines(), 1)
+        if line.strip() == opener
+    ]
+
+
+def test_duplicate_scope_fence_refused(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    spec = make_spec(project / ".slim" / "spec" / "alpha.md")
+    append_text(spec, '```scope\n{"allow": ["**"], "deny": []}\n```\n')
+    lines = fence_lines(spec, "scope")
+    assert len(lines) == 2
+    before = spec.read_bytes()
+    approvals = tmp_path / "approvals"
+
+    result = run(project, approvals, "alpha")
+
+    assert result.returncode == 2, result.stdout
+    assert "2 'scope' fences" in result.stderr
+    assert f"lines {lines[0]}, {lines[1]}" in result.stderr
+    assert records(approvals) == []
+    assert spec.read_bytes() == before
+
+
+def test_duplicate_dod_fence_refused(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    spec = make_spec(project / ".slim" / "spec" / "alpha.md")
+    append_text(spec, '```dod\n{"checks": [{"id": "other", "cmd": "true"}]}\n```\n')
+    lines = fence_lines(spec, "dod")
+    assert len(lines) == 2
+    before = spec.read_bytes()
+    approvals = tmp_path / "approvals"
+
+    result = run(project, approvals, "alpha")
+
+    assert result.returncode == 2, result.stdout
+    assert "2 'dod' fences" in result.stderr
+    assert f"lines {lines[0]}, {lines[1]}" in result.stderr
+    assert records(approvals) == []
+    assert spec.read_bytes() == before
+
+
+# ---------------------------------------------------------------------------
+# 27. dod defects are hard refusals even without --strict
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("body", "fragment"),
+    [
+        ('{"checks": [{"id": "../../../tmp/x", "cmd": "true"}]}', "unsafe dod check id"),
+        ('{"checks": [{"id": "a/b", "cmd": "true"}]}', "path separator in dod check id"),
+        ('{"checks": [{"id": "..", "cmd": "true"}]}', "relative path segment"),
+        ('{"checks": [{"id": "", "cmd": "true"}]}', "non-empty string 'id'"),
+        (
+            '{"checks": [{"id": "dup", "cmd": "true"}, {"id": "dup", "cmd": "false"}]}',
+            "duplicate 'dod' check id",
+        ),
+        ('{"checks": [', "invalid 'dod' block JSON"),
+    ],
+    ids=["traversal", "separator", "dotdot", "empty", "duplicate", "malformed-json"],
+)
+def test_invalid_dod_block_refused_without_strict(
+    tmp_path: Path, body: str, fragment: str
+) -> None:
+    project = tmp_path / "proj"
+    spec = make_spec(project / ".slim" / "spec" / "alpha.md", dod=body)
+    before = spec.read_bytes()
+    approvals = tmp_path / "approvals"
+
+    result = run(project, approvals, "alpha")
+
+    assert result.returncode == 2, result.stdout
+    assert fragment in result.stderr
+    assert records(approvals) == []
+    assert spec.read_bytes() == before
+
+
+# ---------------------------------------------------------------------------
+# 28. conflict warnings: no-git is soft, refused under --strict
+# ---------------------------------------------------------------------------
+
+
+def test_strict_refuses_when_conflict_check_unavailable(tmp_path: Path) -> None:
+    project = tmp_path / "proj"  # deliberately not a git repository
+    spec_dir = project / ".slim" / "spec"
+    make_spec(spec_dir / "alpha.md", scope='{"allow": ["src/**"], "deny": []}')
+    approvals = tmp_path / "approvals"
+    assert run(project, approvals, "alpha").returncode == 0
+
+    beta = make_spec(spec_dir / "beta.md", scope='{"allow": ["src/**"], "deny": []}')
+    before = beta.read_bytes()
+
+    strict = run(project, approvals, "beta", "--strict")
+
+    assert strict.returncode == 2, strict.stdout
+    assert "conflict-check-unavailable" in strict.stderr
+    assert len(records(approvals)) == 1  # only alpha's
+    assert beta.read_bytes() == before
+
+    relaxed = run(project, approvals, "beta")
+
+    assert relaxed.returncode == 0, relaxed.stderr
+    assert "conflict-check-unavailable" in relaxed.stderr
+    assert "`approved`" in beta.read_text(encoding="utf-8")
+
+
+def test_pattern_shadow_warns_but_allows(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+    spec_dir = root / ".slim" / "spec"
+    make_spec(spec_dir / "old.md", scope='{"allow": ["lib/**"], "deny": ["src/**"]}')
+    assert run(root, approvals, "old").returncode == 0
+
+    new = make_spec(spec_dir / "new.md", scope='{"allow": ["src/new/**"], "deny": []}')
+
+    result = run(root, approvals, "new")
+
+    assert result.returncode == 0, result.stderr
+    assert "pattern-shadow" in result.stderr
+    assert "src/new/**" in result.stderr
+    assert "`approved`" in new.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# 29. record schema: additive §3.4 fields, previous_sha256 null on the first
+# ---------------------------------------------------------------------------
+
+
+def test_record_schema_carries_additive_fields(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    spec = make_spec(
+        project / ".slim" / "spec" / "alpha.md",
+        scope='{"allow": ["src/**"], "deny": ["docs/**"]}',
+        dod='{"checks": [{"id": "a1", "cmd": "true"}, {"id": "a2", "cmd": "false"}]}',
+        retention="standing",
+    )
+    approvals = tmp_path / "approvals"
+
+    assert run(project, approvals, "alpha").returncode == 0
+    _record_file, record = record_for(approvals, "/alpha.md")
+
+    assert set(record) == {
+        "root",
+        "spec",
+        "spec_sha256",
+        "task",
+        "approved_by",
+        "approved_at",
+        "previous_sha256",
+        "scope_allow",
+        "scope_deny",
+        "dod_ids",
+        "retention",
+    }
+    assert record["root"] == str(project.resolve())
+    assert record["spec"] == str(spec.resolve())
+    assert record["spec_sha256"] == sha_file(spec)
+    assert record["approved_by"] == "human"
+    assert record["previous_sha256"] is None
+    assert record["scope_allow"] == ["src/**"]
+    assert record["scope_deny"] == ["docs/**"]
+    assert record["dod_ids"] == ["a1", "a2"]
+    assert record["retention"] == "standing"
+
+
+# ---------------------------------------------------------------------------
+# 30. a failed record write restores the spec bytes, never destroys the record
+# ---------------------------------------------------------------------------
+
+
+def test_record_write_failure_restores_spec_bytes(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    spec = make_spec(project / ".slim" / "spec" / "alpha.md")
+    before = spec.read_bytes()
+    blocker = tmp_path / "blocked"
+    blocker.write_text("not a directory\n", encoding="utf-8")
+    approvals = blocker / "approvals"  # mkdir under a regular file always fails
+
+    result = run(project, approvals, "alpha")
+
+    assert result.returncode == 1, result.stdout
+    assert "restored the original bytes" in result.stderr
+    assert spec.read_bytes() == before
+    assert "`approved`" not in spec.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(
+    getattr(os, "geteuid", lambda: 1)() == 0,
+    reason="root ignores directory permissions",
+)
+def test_record_write_failure_keeps_previous_record(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    spec = make_spec(project / ".slim" / "spec" / "alpha.md")
+    approvals = tmp_path / "approvals"
+    assert run(project, approvals, "alpha").returncode == 0
+    record_file, _record = record_for(approvals, "/alpha.md")
+    record_bytes = record_file.read_bytes()
+
+    edit_text(spec, '"allow": ["src/**"]', '"allow": ["lib/**"]')
+    edited_bytes = spec.read_bytes()
+
+    record_dir = record_file.parent
+    record_dir.chmod(0o555)  # no new temp file can be created there
+    try:
+        result = run(project, approvals, "alpha", "--restamp")
+    finally:
+        record_dir.chmod(0o755)
+
+    assert result.returncode == 1, result.stdout
+    assert "restored the original bytes" in result.stderr
+    assert spec.read_bytes() == edited_bytes  # the flip was rolled back
+    assert record_file.read_bytes() == record_bytes  # old record intact
+
+
+# ---------------------------------------------------------------------------
+# 31. --list exposes the missing record instead of calling it approved
+# ---------------------------------------------------------------------------
+
+
+def test_list_reports_needs_record(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    make_spec(
+        project / ".slim" / "spec" / "alpha.md",
+        token="`approved`",
+        approved=STAMP,
+    )
+    approvals = tmp_path / "approvals"
+
+    result = run(project, approvals, "--list")
+
+    assert result.returncode == 0, result.stderr
+    assert "needs-record" in result.stdout
+    assert not approvals.exists()
+
+
+# ---------------------------------------------------------------------------
+# 32. a legacy record filename is migrated only after the new record exists
+# ---------------------------------------------------------------------------
+
+
+def test_legacy_record_name_migrated_after_write(tmp_path: Path) -> None:
+    project = tmp_path / "proj"
+    make_spec(project / ".slim" / "spec" / "alpha.md")
+    approvals = tmp_path / "approvals"
+    assert run(project, approvals, "alpha").returncode == 0
+    record_file, record = record_for(approvals, "/alpha.md")
+
+    legacy = record_file.with_name("alpha.json")  # pre-0.4 filename
+    record_file.replace(legacy)
+
+    result = run(project, approvals, "alpha", "--restamp")
+
+    assert result.returncode == 0, result.stderr
+    assert "migrated legacy record" in result.stdout
+    assert not legacy.exists()
+    new_file, new_record = record_for(approvals, "/alpha.md")
+    assert new_file.name != "alpha.json"
+    assert new_record["previous_sha256"] == record["spec_sha256"]

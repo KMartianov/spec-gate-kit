@@ -25,8 +25,12 @@ Public surface (see the approved spec §3.8):
 
 Extra helpers used by the tools and the harness: ``scope_report``,
 ``find_valid_approval``, ``git_head``, ``tree_dirty``, ``worktree_snapshot``,
-``dod_check_ids`` (tolerant ``dod`` id parser), ``norm_spec_path`` and
-``spec_rel`` (portable, dual-accept spec-path provenance), ``canon_command``
+``dod_check_ids`` (tolerant ``dod`` id parser, ids **unvalidated**),
+``dod_checks_strict`` / ``DodChecks`` / ``dod_id_problem`` / ``DOD_ID_RE`` /
+``evidence_path`` (the central ``dod`` parser and DoD-id safety rule: evidence
+is read only under ``verify/``), ``norm_spec_path`` and ``spec_rel`` (portable,
+dual-accept spec-path provenance), ``fence_occurrences`` (every fenced block
+with a given info string, with 1-based opener lines), ``canon_command``
 (shell-string canonicalisation for duplicate detection), ``command_kind`` and
 ``is_heavy_command`` (command classification for the preflight/wave tools).
 
@@ -34,13 +38,25 @@ Lifecycle/conflict helpers (spec §3.2, §3.3, §3.6): ``read_kit_policy`` and
 ``PolicyError`` (project policy from the ``kit-policy`` fence of ``ARCH.md``),
 ``retention_for`` and ``retention_problem`` (the spec's ``Retention`` header),
 ``Conflict`` and ``approval_conflicts`` (candidate vs *valid* approvals:
-deny-shadow, shared-writer, dod-history) and ``contract_state`` (the derived
-``INTAKE/SPEC_DESIGN/APPROVED/VERIFY/DONE`` state, mirroring ``bin/spec-status``
-without shelling out).
+deny-shadow, shared-writer, dod-history, invalid-check, plus the
+``conflict-check-unavailable`` and ``pattern-shadow`` warnings) and
+``evidence_state`` (the single state/evidence renderer;
+``contract_state`` is its string view).  ``evidence_state`` returns
+``INTAKE | INACTIVE | SPEC_DESIGN | APPROVED | VERIFY | DONE`` for valid input
+and the explicit ``INVALID`` value when the ``dod`` block is malformed, an id
+is unsafe or an id is duplicated -- the ``errors`` key carries the concrete
+messages, so callers never have to treat a broken ``dod`` as ``APPROVED``.
+
+Approval-store helpers: ``approvals_dir_from`` (one resolver: explicit
+argument, then ``OPENCODE_APPROVALS_DIR``, then :data:`APPROVALS_DIR`),
+``spec_approval_records`` (every record naming one spec, valid or stale, with
+its digest and the additive §3.4 fields) and ``classify_approval_records``
+(portfolio buckets ``active`` / ``retired`` / ``orphan``; ``retired`` means the
+recorded spec exists under ``.slim/spec/archive/**``, GOV-6).
 
 Filesystem helpers shared by the CLI writers: ``find_root`` (nearest project
 root), ``slugify`` (a spec's stable slug) and ``atomic_write`` (same-directory
-temp + ``os.replace``).
+temp + ``fsync`` + ``os.replace`` + best-effort directory ``fsync``).
 
 READ-ONLY by default: no governance *reader* writes to disk.  ``atomic_write`` is
 the only writer in this module and it touches the filesystem only when a caller
@@ -55,12 +71,13 @@ import json
 import os
 import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 HOME = Path(os.path.expanduser("~"))
 APPROVALS_DIR = HOME / ".local" / "share" / "opencode" / "approvals"
 SPEC_REL = Path(".slim") / "spec"
+ARCHIVE_REL = SPEC_REL / "archive"
 VERIFY_REL = Path("verify")
 
 #: Reserved status tokens: a file declaring one of these is an index, not a
@@ -142,16 +159,43 @@ def slugify(spec: Path) -> str:
     return slug or "spec"
 
 
+def _fsync_directory(directory: Path) -> None:
+    """Best-effort ``fsync`` of a directory (durability of the rename).
+
+    Directory ``fsync`` is not portable (it fails on Windows and on some
+    filesystems); a failure here never changes the caller-visible outcome.
+    """
+    try:
+        descriptor = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
+
+
 def atomic_write(target: Path, payload: bytes) -> None:
-    """Write ``payload`` to ``target`` via a same-directory temp + os.replace.
+    """Write ``payload`` to ``target`` via same-directory temp + ``os.replace``.
 
     ``<name>.tmp-<pid>`` lives next to ``target`` so the replace is atomic on the
-    same filesystem.  On any failure the temp file is removed and the original
-    ``OSError`` propagates -- the caller decides how to report it.
+    same filesystem.  The payload is ``flush``-ed and ``fsync``-ed before the
+    rename, and the parent directory is ``fsync``-ed afterwards (best-effort), so
+    a crash between the two does not resurrect an empty/partial file.  On any
+    failure the temp file is removed and the original ``OSError`` propagates --
+    the caller decides how to report it.
     """
     tmp = target.with_name(target.name + f".tmp-{os.getpid()}")
     try:
-        tmp.write_bytes(payload)
+        with open(tmp, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(tmp, target)
     except OSError:
         try:
@@ -159,6 +203,7 @@ def atomic_write(target: Path, payload: bytes) -> None:
         except OSError:
             pass
         raise
+    _fsync_directory(target.parent)
 
 
 # ---------------------------------------------------------------------------
@@ -207,14 +252,24 @@ def spec_rel(root: Path, spec: Path) -> str:
 # ---------------------------------------------------------------------------
 
 
-def parse_fences(text: str) -> dict[str, str]:
-    """Map info string -> body for every fenced block; first occurrence wins.
+@dataclass(frozen=True)
+class FenceOccurrence:
+    """One fenced block: exact info string, 1-based opener line, body text."""
 
-    The algorithm matches the existing ``dod`` extraction: an opener is
-    ``{3,}``/``~{3,}``, the info string is compared after ``strip()`` and the
-    closer must use the same fence character and be at least as long.
+    info: str
+    line: int
+    body: str
+
+
+def _iter_fences(text: str) -> list[FenceOccurrence]:
+    """Every fenced block with a non-empty info string, in document order.
+
+    The opener/closer rules are the normative ones of :func:`parse_fences`
+    (``{3,}``/``~{3,}`` opener, closer of the same character at least as long,
+    info compared after ``strip()``).  An unclosed opener runs to EOF and is
+    still listed: ``parse_fences`` already treats it as a block (first wins).
     """
-    result: dict[str, str] = {}
+    occurrences: list[FenceOccurrence] = []
     lines = text.splitlines()
     index = 0
     while index < len(lines):
@@ -234,10 +289,36 @@ def parse_fences(text: str) -> dict[str, str]:
                 break
             body.append(lines[cursor])
             cursor += 1
-        if info and info not in result:
-            result[info] = "\n".join(body)
+        if info:
+            occurrences.append(FenceOccurrence(info=info, line=index + 1, body="\n".join(body)))
         index = cursor + 1 if closed else cursor
+    return occurrences
+
+
+def parse_fences(text: str) -> dict[str, str]:
+    """Map info string -> body for every fenced block; first occurrence wins.
+
+    The algorithm matches the existing ``dod`` extraction: an opener is
+    ``{3,}``/``~{3,}``, the info string is compared after ``strip()`` and the
+    closer must use the same fence character and be at least as long.
+    """
+    result: dict[str, str] = {}
+    for occurrence in _iter_fences(text):
+        if occurrence.info not in result:
+            result[occurrence.info] = occurrence.body
     return result
+
+
+def fence_occurrences(text: str, info: str) -> list[FenceOccurrence]:
+    """Every fenced block whose info string is exactly ``info``.
+
+    ``parse_fences`` is first-wins, so a second ``scope``/``dod`` fence is
+    silently ignored by every reader.  This helper exposes the occurrences
+    (document order, 1-based line of the opening fence) so a writer can refuse
+    a spec whose mandate/dod block is ambiguous: e.g. two ``dod`` fences mean
+    the human reviewed one contract while the gate may read the other.
+    """
+    return [occurrence for occurrence in _iter_fences(text) if occurrence.info == info]
 
 
 # ---------------------------------------------------------------------------
@@ -494,6 +575,20 @@ def is_active_spec(root: Path, spec: Path) -> bool:
         return False
 
 
+def is_archived_spec(root: Path, spec: Path) -> bool:
+    """True when ``spec`` lies under ``<root>/.slim/spec/archive/**`` (GOV-6).
+
+    Location only: the caller decides whether the file must also exist (an
+    approval record whose archive path no longer exists is an *orphan*, not a
+    *retired* record -- the spec was deleted, not retired).
+    """
+    try:
+        Path(spec).resolve().relative_to((Path(root) / ARCHIVE_REL).resolve())
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def specs_and_indexes(root: Path) -> tuple[list[Path], list[Path], list[Path]]:
     """Split the active spec directory into (contracts, indexes, undeclared)."""
     contracts: list[Path] = []
@@ -543,10 +638,12 @@ def git_head(root: Path) -> str | None:
 
 
 def tree_dirty(root: Path) -> bool:
-    """True when tracked/untracked changes exist outside ``.slim/spec``/``verify``.
+    """True when tracked/untracked changes exist outside the lifecycle zones.
 
-    ``.slim/spec/**`` (drafts are the lifecycle input) and ``verify/**``
-    (artifacts of the run itself) are excluded, exactly as in the spec.
+    ``.slim/spec/**`` (drafts are the lifecycle input), ``.slim/drafts/**``
+    (non-authoritative agent scratch, gitignored by ``spec-new``) and
+    ``verify/**`` (artifacts of the run itself) are excluded, exactly as in the
+    spec (§3.7: drafts are symmetric with specs and never block ``DONE``).
     Unavailable git or a missing HEAD means "not dirty" (the field is then
     meaningless; staleness is decided by the missing ``git_head`` anyway).
     """
@@ -560,6 +657,7 @@ def tree_dirty(root: Path) -> bool:
         "--",
         ".",
         ":!.slim/spec",
+        ":!.slim/drafts",
         ":!verify",
     )
     if proc is None or proc.returncode != 0:
@@ -625,6 +723,74 @@ def worktree_snapshot(root: Path, scope: Scope | None) -> dict[str, object]:
 # ---------------------------------------------------------------------------
 
 
+def approvals_dir_from(approvals_dir: Path | None = None) -> Path:
+    """Single approval-store resolver.
+
+    Precedence: an explicit ``approvals_dir`` argument, then the environment
+    variable ``OPENCODE_APPROVALS_DIR``, then the host-local default
+    :data:`APPROVALS_DIR`.  Every reader and writer of the store goes through
+    this helper, so ``--approvals-dir`` and the environment variable can never
+    select different stores.
+    """
+    if approvals_dir is not None:
+        return Path(approvals_dir).expanduser()
+    env = os.environ.get("OPENCODE_APPROVALS_DIR")
+    if env:
+        return Path(env).expanduser()
+    return APPROVALS_DIR
+
+
+@dataclass(frozen=True)
+class ApprovalRecord:
+    """One parsed approval record of one project's store.
+
+    ``spec`` is the recorded ``spec`` path normalized with
+    :func:`norm_spec_path` (root-relative records are anchored at ``root``, so a
+    clone resolves them against its own root) and ``path`` is the record file
+    itself.  The additive fields of spec §3.4 (``previous_sha256``,
+    ``scope_allow``, ``scope_deny``, ``dod_ids``, ``retention``) are ``None``
+    when absent or of the wrong type -- readers ignore unknown fields, so a
+    legacy record is readable and simply lacks them.
+
+    ``valid`` is the approval identity: the recorded ``spec_sha256`` equals the
+    current spec bytes, the spec is an active contract (directly in
+    ``.slim/spec``, class ``spec``) and it matches :func:`find_valid_approval`.
+    ``malformed`` marks a record file that cannot be attributed to any spec
+    (unreadable JSON, a non-object body or a non-string ``spec``); such a
+    record is always a portfolio *orphan*.
+    """
+
+    path: Path
+    spec: Path
+    recorded_spec: str | None = None
+    sha256: str | None = None
+    approved_at: str | None = None
+    task: str | None = None
+    previous_sha256: str | None = None
+    retention: str | None = None
+    scope_allow: tuple[str, ...] | None = None
+    scope_deny: tuple[str, ...] | None = None
+    dod_ids: tuple[str, ...] | None = None
+    valid: bool = False
+    malformed: bool = False
+
+
+def _str_tuple(value: object) -> tuple[str, ...] | None:
+    """Additive list field: a tuple of strings, else ``None`` (ignored)."""
+    if not isinstance(value, list):
+        return None
+    if not all(isinstance(item, str) for item in value):
+        return None
+    return tuple(value)
+
+
+def _str_field(value: object) -> str | None:
+    """Additive scalar field: a non-empty string, else ``None`` (ignored)."""
+    if isinstance(value, str) and value:
+        return value
+    return None
+
+
 def _load_records(record_dir: Path) -> list[tuple[Path, dict]]:
     out: list[tuple[Path, dict]] = []
     if not record_dir.is_dir():
@@ -637,6 +803,165 @@ def _load_records(record_dir: Path) -> list[tuple[Path, dict]]:
         if isinstance(record, dict):
             out.append((record_file, record))
     return out
+
+
+def _record_from_file(root: Path, record_file: Path) -> ApprovalRecord:
+    """Parse one record file; unattributable files come back ``malformed``."""
+    try:
+        data = json.loads(record_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return ApprovalRecord(path=record_file, spec=Path(root), malformed=True)
+    if not isinstance(data, dict):
+        return ApprovalRecord(path=record_file, spec=Path(root), malformed=True)
+    recorded = data.get("spec")
+    if not isinstance(recorded, str) or not recorded:
+        return ApprovalRecord(path=record_file, spec=Path(root), malformed=True)
+    return ApprovalRecord(
+        path=record_file,
+        spec=norm_spec_path(root, recorded),
+        recorded_spec=recorded,
+        sha256=_str_field(data.get("spec_sha256")),
+        approved_at=_str_field(data.get("approved_at")),
+        task=_str_field(data.get("task")),
+        previous_sha256=_str_field(data.get("previous_sha256")),
+        retention=_str_field(data.get("retention")),
+        scope_allow=_str_tuple(data.get("scope_allow")),
+        scope_deny=_str_tuple(data.get("scope_deny")),
+        dod_ids=_str_tuple(data.get("dod_ids")),
+    )
+
+
+def _record_is_valid(root: Path, spec: Path, digest: str | None) -> bool:
+    """Approval identity (GOV-1/3) of one record against the current bytes."""
+    if digest is None or not is_active_spec(root, spec):
+        return False
+    try:
+        payload = spec.read_bytes()
+    except OSError:
+        return False
+    if sha256_hex(payload) != digest:
+        return False
+    try:
+        return classify(payload.decode("utf-8")) == "spec"
+    except UnicodeDecodeError:
+        return False
+
+
+def spec_approval_records(
+    root: Path,
+    spec: Path,
+    approvals_dir: Path | None = None,
+) -> list[ApprovalRecord]:
+    """Every record naming one spec -- valid or stale -- in record-file order.
+
+    This is the read model behind the truthfulness rules of spec §3.4: an
+    ``unchanged`` approval needs a *valid* record, while a text-approved spec
+    without one is merely ``recorded``; a stale record's digest is the
+    ``previous_sha256`` of the next approval.  Records are matched by their
+    ``spec`` field (never by filename), accepting both the legacy absolute and
+    the root-relative form.  Unattributable record files are not "for this
+    spec" and are omitted here (see :func:`classify_approval_records`).
+    """
+    root = Path(root)
+    base = approvals_dir_from(approvals_dir)
+    try:
+        target = Path(spec).resolve()
+    except OSError:
+        target = Path(spec)
+    records: list[ApprovalRecord] = []
+    record_dir = base / root_hash(root)
+    if not record_dir.is_dir():
+        return records
+    for record_file in sorted(record_dir.glob("*.json")):
+        record = _record_from_file(root, record_file)
+        if record.malformed or record.spec != target:
+            continue
+        records.append(replace(record, valid=_record_is_valid(root, record.spec, record.sha256)))
+    return records
+
+
+def _archived_counterpart(root: Path, missing: Path) -> Path | None:
+    """Archive file for a retired spec whose record still names the old path.
+
+    ``bin/spec-retire`` moves ``.slim/spec/<name>.md`` to
+    ``.slim/spec/archive/<name>.md`` and deliberately leaves the record alone
+    (spec §1.3: no slug/record cleanup).  A record therefore keeps naming a
+    path that no longer exists; the file name under ``archive/**`` identifies
+    the sanctioned retire.  The fallback applies only when the missing path was
+    directly in ``.slim/spec`` (not an arbitrary outside path) and resolves
+    only an unambiguous match.
+    """
+    try:
+        if missing.resolve().parent != spec_dir(root).resolve():
+            return None
+    except OSError:
+        return None
+    archive = Path(root) / ARCHIVE_REL
+    if not archive.is_dir():
+        return None
+    direct = archive / missing.name
+    if direct.is_file():
+        return direct
+    matches = [path for path in sorted(archive.rglob(missing.name)) if path.is_file()]
+    return matches[0] if len(matches) == 1 else None
+
+
+def classify_approval_records(
+    root: Path,
+    approvals_dir: Path | None = None,
+) -> dict[str, tuple[ApprovalRecord, ...]]:
+    """Classify every record of the project's store into three buckets.
+
+    ``active``
+        the recorded spec is an active contract (directly in ``.slim/spec``,
+        class ``spec``); its record may still be stale, which ``valid`` tells.
+    ``retired``
+        the recorded spec exists under ``.slim/spec/archive/**`` -- retire
+        without delete (GOV-6): the record is dead by location, not an anomaly.
+        ``bin/spec-retire`` does not rewrite the record, so a record that still
+        names the removed active path is matched to its archive file name.
+    ``orphan``
+        everything else: a missing/deleted spec with no archive counterpart, an
+        index/undeclared file, a path outside the spec tree, or an
+        unattributable record file.
+
+    Deterministic order (record-file name) within each bucket.  ``spec-status``
+    uses this so a sanctioned retire is no longer reported as
+    ``orphan-approval`` (spec §3.8).
+    """
+    root = Path(root)
+    base = approvals_dir_from(approvals_dir)
+    buckets: dict[str, list[ApprovalRecord]] = {"active": [], "retired": [], "orphan": []}
+    record_dir = base / root_hash(root)
+    if not record_dir.is_dir():
+        return {name: tuple(items) for name, items in buckets.items()}
+    for record_file in sorted(record_dir.glob("*.json")):
+        record = _record_from_file(root, record_file)
+        if record.malformed:
+            buckets["orphan"].append(record)
+            continue
+        if record.spec.is_file():
+            if is_archived_spec(root, record.spec):
+                buckets["retired"].append(replace(record, valid=False))
+                continue
+            text = read_text(record.spec)
+            if (
+                is_active_spec(root, record.spec)
+                and text is not None
+                and classify(text) == "spec"
+            ):
+                buckets["active"].append(
+                    replace(record, valid=_record_is_valid(root, record.spec, record.sha256))
+                )
+                continue
+        elif _archived_counterpart(root, record.spec) is not None:
+            # Sanctioned retire: the record still names the pre-retire path.
+            buckets["retired"].append(replace(record, valid=False))
+            continue
+        buckets["orphan"].append(record)
+    return {name: tuple(items) for name, items in buckets.items()}
+
+
 
 
 def find_valid_approval(
@@ -669,7 +994,7 @@ def find_valid_approval(
     if classify(text) != "spec":
         return None, None
     digest = sha256_hex(content)
-    base = Path(approvals_dir) if approvals_dir is not None else APPROVALS_DIR
+    base = approvals_dir_from(approvals_dir)
     for record_file, record in _load_records(base / root_hash(root)):
         spec_raw = record.get("spec")
         record_digest = record.get("spec_sha256")
@@ -697,7 +1022,7 @@ def approved_scopes(
     Records bind to a spec by digest; the recorded ``spec`` accepts both the
     legacy absolute and the root-relative form (dual-accept, spec §3).
     """
-    base = Path(approvals_dir) if approvals_dir is not None else APPROVALS_DIR
+    base = approvals_dir_from(approvals_dir)
     out: dict[str, tuple[Path, Scope | None]] = {}
     for record_file, record in _load_records(base / root_hash(root)):
         del record_file  # deterministic order comes from the sorted spec list
@@ -731,8 +1056,157 @@ def approved_scopes(
 
 
 # ---------------------------------------------------------------------------
-# dod parsing and command canonicalisation (SPEC §3.3)
+# dod parsing and command canonicalisation (SPEC §3.3, §3.5)
 # ---------------------------------------------------------------------------
+
+#: A DoD check id is a plain file name: ``verify/<id>.json`` is built from it,
+#: so an id may not contain separators, ``.``/``..`` segments, NUL bytes, be
+#: absolute or exceed 128 characters (spec §3.5).
+DOD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+#: Maximum accepted id length (the regex bound, named for error messages).
+DOD_ID_MAX_LEN = 128
+
+_DOD_ID_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+#: The one strict-parser message for a spec without a ``dod`` fence.
+DOD_MISSING_ERROR = (
+    "spec has no machine-readable 'dod' fence (a fenced block whose info string is 'dod')"
+)
+
+
+def dod_id_problem(cid: str) -> str | None:
+    """Why ``cid`` is unsafe as a ``verify/<id>.json`` stem, or ``None``.
+
+    The rule is the spec §3.5 invariant
+
+    $$
+    \\operatorname{safe}(id) \\iff id \\in [A-Za-z0-9]\\,[A-Za-z0-9._-]^{*}
+    \\land |id| \\le 128 \\land \\text{no path separator}
+    $$
+
+    so an id is always a single plain file name inside ``verify/``.  The
+    checker is total: a non-string, an empty id, a NUL byte, an absolute path,
+    a ``/``/``\\`` separator, ``.``/``..`` and an over-long or exotic id all
+    return a concrete message.  Callers that only need the verdict use
+    ``dod_id_problem(cid) is None``; :func:`evidence_path` applies the same
+    predicate before building a path.
+    """
+    if not isinstance(cid, str):
+        return f"dod check id is not a string: {cid!r}"
+    if cid == "":
+        return "empty dod check id"
+    if "\x00" in cid:
+        return f"NUL byte in dod check id: {cid!r}"
+    if os.path.isabs(cid) or _DOD_ID_DRIVE_RE.match(cid):
+        return f"absolute dod check id: {cid!r}"
+    if "/" in cid or "\\" in cid:
+        return f"path separator in dod check id: {cid!r}"
+    if cid in (".", ".."):
+        return f"relative path segment as dod check id: {cid!r}"
+    if len(cid) > DOD_ID_MAX_LEN:
+        return f"dod check id longer than {DOD_ID_MAX_LEN} characters: {cid[:32]!r}..."
+    if DOD_ID_RE.match(cid) is None:
+        return (
+            f"dod check id {cid!r} is not a plain file name "
+            "(allowed: ASCII letters, digits, '.', '_', '-'; must start alphanumeric)"
+        )
+    return None
+
+
+@dataclass(frozen=True)
+class DodChecks:
+    """Outcome of the strict ``dod`` parser (spec §3.5).
+
+    * ``present`` -- a ``dod`` fence exists (``parse_fences`` is first-wins).
+    * ``checks``  -- ``(id, cmd)`` pairs in declaration order; **empty whenever
+      ``errors`` is non-empty** (fail-closed: no reader ever builds an evidence
+      path from a partially valid block).
+    * ``errors``  -- concrete messages; a missing fence yields exactly
+      :data:`DOD_MISSING_ERROR`, a malformed body/entry, an unsafe id and a
+      duplicate id each yield one message.
+
+    A caller that needs the state semantics of an *absent* ``dod`` fence (a
+    legal draft that simply can never reach ``DONE``) must look at
+    ``present``: absence is reported as an error here because ``bin/dod-run``
+    has nothing to execute, while :func:`evidence_state` treats an absent
+    block as "no checks" (``APPROVED``), not as a malformed contract.
+    """
+
+    present: bool = False
+    checks: tuple[tuple[str, str], ...] = ()
+    errors: tuple[str, ...] = ()
+
+    @property
+    def ids(self) -> tuple[str, ...]:
+        """Declared ids of a valid block (empty when ``errors`` is non-empty)."""
+        return tuple(check_id for check_id, _cmd in self.checks)
+
+
+def dod_checks_strict(text: str) -> DodChecks:
+    """The central strict parser of the ``dod`` fenced block.
+
+    Unlike :func:`dod_check_ids`, every defect is reported instead of skipped:
+    absent fence, invalid JSON, a non-object body, a missing/non-list
+    ``checks``, a non-object entry, a non-string/empty ``id``, a non-string
+    ``cmd``, an unsafe id (:func:`dod_id_problem`) and a duplicate id.  This is
+    the single implementation ``bin/dod-run``, ``bin/spec-approve``,
+    ``bin/spec-status`` and ``bin/spec-preflight`` are expected to share, so
+    the ``verify/<id>.json`` path is built only from an id that passed
+    :data:`DOD_ID_RE`.
+    """
+    body = parse_fences(text).get("dod")
+    if body is None:
+        return DodChecks(present=False, errors=(DOD_MISSING_ERROR,))
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError as exc:
+        return DodChecks(present=True, errors=(f"invalid 'dod' block JSON: {exc}",))
+    if not isinstance(data, dict) or not isinstance(data.get("checks"), list):
+        return DodChecks(
+            present=True, errors=("'dod' block must be an object with a 'checks' array",)
+        )
+    checks: list[tuple[str, str]] = []
+    errors: list[str] = []
+    seen: set[str] = set()
+    for entry in data["checks"]:
+        if not isinstance(entry, dict):
+            errors.append(f"'dod' check entry is not an object: {entry!r}")
+            continue
+        check_id = entry.get("id")
+        cmd = entry.get("cmd")
+        if not isinstance(check_id, str) or not check_id:
+            errors.append("each 'dod' check needs a non-empty string 'id'")
+            continue
+        problem = dod_id_problem(check_id)
+        if problem is not None:
+            errors.append(f"unsafe dod check id: {problem}")
+            continue
+        if check_id in seen:
+            errors.append(f"duplicate 'dod' check id: {check_id!r}")
+            continue
+        seen.add(check_id)
+        if not isinstance(cmd, str):
+            errors.append(f"'dod' check {check_id!r} needs a string 'cmd'")
+            continue
+        checks.append((check_id, cmd))
+    if errors:
+        return DodChecks(present=True, checks=(), errors=tuple(errors))
+    return DodChecks(present=True, checks=tuple(checks))
+
+
+def evidence_path(root: Path, check_id: str) -> Path | None:
+    """``<root>/verify/<id>.json`` for a safe id; ``None`` for an unsafe one.
+
+    The only sanctioned way to turn a ``dod`` id into a filesystem path.  With
+    a validated id the result can never leave ``verify/`` (``dod_id_problem``
+    rejects every separator and the ``.``/``..`` segments), so an
+    attacker-controlled id such as ``../../../../tmp/opencode/x`` cannot be
+    used to read evidence from outside the project.
+    """
+    if dod_id_problem(check_id) is not None:
+        return None
+    return Path(root) / VERIFY_REL / f"{check_id}.json"
 
 
 def dod_check_ids(text: str) -> list[str]:
@@ -740,7 +1214,14 @@ def dod_check_ids(text: str) -> list[str]:
 
     Tolerant by construction: a missing block, broken JSON, a non-dict root, a
     non-list ``checks`` or a malformed entry yields ``[]``/skips the entry
-    instead of failing (``bin/dod-run`` is the strict parser of this block).
+    instead of failing.  Kept for compatibility with the duplicate-id checks of
+    ``bin/docs-lint``/``bin/spec-preflight`` and for diagnostics.
+
+    .. warning::
+       These ids are **unvalidated**.  Never build ``verify/<id>.json`` from
+       them -- an id like ``../../x`` would read evidence outside the project.
+       Use :func:`dod_checks_strict` (or :func:`evidence_path`, which applies
+       :func:`dod_id_problem`) for anything that touches the filesystem.
     """
     body = parse_fences(text).get("dod")
     if body is None:
@@ -918,9 +1399,12 @@ class Conflict:
     """One candidate-vs-approval conflict (spec §3.6).
 
     ``path`` is the root-relative POSIX file whose mandate collides (for
-    ``dod-history``: the evidence file).  ``pattern`` is the offending glob --
+    ``dod-history``: the evidence file; for ``pattern-shadow``: the candidate
+    pattern, since no tracked file decided the pair; for
+    ``conflict-check-unavailable``: empty).  ``pattern`` is the offending glob --
     the existing contract's deny for ``existing deny blocks candidate``, the
-    candidate's otherwise.  ``spec`` names the *other* contract.
+    candidate's otherwise.  ``spec`` names the *other* contract (empty when the
+    finding is project-wide or a self-defect of the candidate).
     """
 
     kind: str
@@ -951,6 +1435,42 @@ def _conflict_exempt(rel: str) -> bool:
     )
 
 
+def static_prefix(pattern: str) -> str:
+    """Literal leading prefix of a glob: the text before the first ``*?[``.
+
+    The prefix is what a pattern *statically* pins down.  ``""`` means the
+    pattern starts with a wildcard/class, so no prefix reasoning is possible and
+    the conservative :func:`approval_conflicts` heuristic skips it.  Examples:
+    ``src/new/**`` -> ``"src/new/"``, ``config/*.py`` -> ``"config/"``,
+    ``docs/adr/0001.md`` -> the whole pattern.
+    """
+    for index, char in enumerate(pattern):
+        if char in "*?[":
+            return pattern[:index]
+    return pattern
+
+
+def _pattern_pair_shadow(candidate_pattern: str, existing_pattern: str) -> bool:
+    """Conservative static-prefix overlap of a candidate and an existing glob.
+
+    One prefix being a string prefix of the other means the two patterns may
+    describe the same zone; both prefixes must be non-empty (a magic-first
+    pattern matches anything, and skipping it keeps the heuristic quiet) and
+    neither may live in a conflict-exempt zone (``.slim/spec/**``/``verify/**``).
+    This is explicitly a *warning-grade heuristic*, not a proof: it exists to
+    surface shadows on paths that are not tracked yet.
+    """
+    candidate_prefix = static_prefix(candidate_pattern)
+    existing_prefix = static_prefix(existing_pattern)
+    if not candidate_prefix or not existing_prefix:
+        return False
+    if _conflict_exempt(candidate_prefix) or _conflict_exempt(existing_prefix):
+        return False
+    return candidate_prefix.startswith(existing_prefix) or existing_prefix.startswith(
+        candidate_prefix
+    )
+
+
 def approval_conflicts(
     root: Path,
     candidate_spec: Path,
@@ -972,9 +1492,26 @@ def approval_conflicts(
     A candidate ``dod`` id whose ``verify/<id>.json`` names *another* spec
     (active, archived or missing) is a ``dod-history`` / error: the flat
     evidence store would be overwritten, so the contract could never reach
-    ``DONE``.  Unreadable evidence is ignored.  The result is sorted by
-    ``(severity, kind, path, spec)``, so errors precede warnings and the order
-    is stable across runs.
+    ``DONE``.  An **unsafe** id (:func:`dod_id_problem`) is an ``invalid-check``
+    / error and its path is never built (spec §3.5: evidence is read only
+    under ``verify/``).  Unreadable evidence is ignored.
+
+    Two additive warnings close the gaps of a tracked-file-only check
+    (spec §3.9):
+
+    * ``conflict-check-unavailable`` -- ``git ls-files`` returned nothing
+      (git unavailable or an empty index), so the tracked-file check compared
+      nothing.  Emitted only when at least one valid approval exists: with no
+      mandate to compare against the unavailable check cannot have hidden a
+      conflict, and a warning on every fresh project would be noise;
+    * ``pattern-shadow`` -- a candidate ``allow`` and an existing ``deny`` (or
+      an existing ``allow`` and a candidate ``deny``) have overlapping static
+      prefixes (:func:`static_prefix`) although no tracked file decided the
+      pair.  This covers paths that are new or untracked; it is a conservative
+      heuristic, **not** proof, and never blocks on its own.
+
+    The result is sorted by ``(severity, kind, path, spec)``, so errors precede
+    warnings and the order is stable across runs.
     """
     root = Path(root).resolve()
     candidate = Path(candidate_spec)
@@ -986,12 +1523,31 @@ def approval_conflicts(
     cand_deny = candidate_scope.deny if candidate_scope is not None else ()
 
     conflicts: list[Conflict] = []
-    files = [rel for rel in tracked_files(root) if not _conflict_exempt(rel)]
-    for spec, scope in approved_scopes(root, approvals_dir):
-        if scope is None:
-            continue
-        if spec.resolve() == candidate_resolved:
-            continue  # a candidate never conflicts with its own mandate
+    tracked = tracked_files(root)
+    files = [rel for rel in tracked if not _conflict_exempt(rel)]
+    others = [
+        (spec, scope)
+        for spec, scope in approved_scopes(root, approvals_dir)
+        if scope is not None and spec.resolve() != candidate_resolved
+    ]
+
+    if not tracked and others:
+        conflicts.append(
+            Conflict(
+                "conflict-check-unavailable",
+                "warning",
+                "",
+                None,
+                "",
+                "no git-tracked files (`git ls-files` returned nothing: git "
+                "unavailable or an empty index); the tracked-file conflict check "
+                "compared nothing",
+            )
+        )
+
+    # (1) tracked-file checks: precise, and the only hard deny-shadow evidence.
+    decided: set[tuple[str, str, str]] = set()
+    for spec, scope in others:
         other = spec_rel(root, spec)
         for rel in files:
             existing_allow = _first_match(scope.allow, rel)
@@ -999,6 +1555,7 @@ def approval_conflicts(
             candidate_allow = _first_match(cand_allow, rel)
             candidate_deny = _first_match(cand_deny, rel)
             if candidate_allow is not None and existing_deny is not None:
+                decided.add((other, candidate_allow, existing_deny))
                 conflicts.append(
                     Conflict(
                         "deny-shadow",
@@ -1010,6 +1567,7 @@ def approval_conflicts(
                     )
                 )
             if existing_allow is not None and candidate_deny is not None:
+                decided.add((other, candidate_deny, existing_allow))
                 conflicts.append(
                     Conflict(
                         "deny-shadow",
@@ -1032,11 +1590,69 @@ def approval_conflicts(
                     )
                 )
 
+    # (2) pattern-level fallback for new/untracked paths: warning only, and
+    # never a second report of a pair the tracked-file check already decided.
+    for spec, scope in others:
+        other = spec_rel(root, spec)
+        for candidate_pattern in cand_allow:
+            for existing_pattern in scope.deny:
+                if (other, candidate_pattern, existing_pattern) in decided:
+                    continue
+                if not _pattern_pair_shadow(candidate_pattern, existing_pattern):
+                    continue
+                conflicts.append(
+                    Conflict(
+                        "pattern-shadow",
+                        "warning",
+                        candidate_pattern,
+                        existing_pattern,
+                        other,
+                        f"candidate allow {candidate_pattern!r} and existing deny "
+                        f"{existing_pattern!r} have overlapping static prefixes; no "
+                        "tracked file decided this pair (static-prefix heuristic, not proof)",
+                    )
+                )
+        for candidate_pattern in cand_deny:
+            for existing_pattern in scope.allow:
+                if (other, candidate_pattern, existing_pattern) in decided:
+                    continue
+                if not _pattern_pair_shadow(existing_pattern, candidate_pattern):
+                    continue
+                conflicts.append(
+                    Conflict(
+                        "pattern-shadow",
+                        "warning",
+                        candidate_pattern,
+                        existing_pattern,
+                        other,
+                        f"candidate deny {candidate_pattern!r} and existing allow "
+                        f"{existing_pattern!r} have overlapping static prefixes; no "
+                        "tracked file decided this pair (static-prefix heuristic, not proof)",
+                    )
+                )
+
     text = read_text(candidate_resolved)
     if text is not None:
+        candidate_rel = spec_rel(root, candidate_resolved)
         for check_id in dod_check_ids(text):
+            problem = dod_id_problem(check_id)
+            if problem is not None:
+                # Never build a path from an unvalidated id (spec §3.5).
+                conflicts.append(
+                    Conflict(
+                        "invalid-check",
+                        "error",
+                        candidate_rel,
+                        None,
+                        "",
+                        f"unsafe dod check id: {problem}; evidence is read only "
+                        f"under {VERIFY_REL.as_posix()}/",
+                    )
+                )
+                continue
+            evidence = evidence_path(root, check_id)
+            assert evidence is not None  # dod_id_problem said the id is safe
             evidence_rel = (VERIFY_REL / f"{check_id}.json").as_posix()
-            evidence = root / evidence_rel
             if not evidence.is_file():
                 continue
             try:
@@ -1069,59 +1685,197 @@ def approval_conflicts(
 
 
 # ---------------------------------------------------------------------------
-# Derived contract state (mirror of bin/spec-status, spec §3.6/§3.5)
+# Derived contract state: the single state/evidence renderer (spec §3.8)
 # ---------------------------------------------------------------------------
 
 
-def _evidence_state(
+def _render_check(
     root: Path,
     check_id: str,
-    digest: str,
+    cmd: str,
+    digest: str | None,
     head: str | None,
-) -> tuple[bool, bool]:
-    """``(present, passing)`` of one evidence file under the GOV-4 rule.
+) -> dict[str, object]:
+    """Evidence fields for one DoD check, including the GOV-4 staleness verdict.
 
-    *present* means ``verify/<id>.json`` exists and its ``spec_sha256`` equals
-    the current spec digest.  *passing* additionally needs ``exit_code == 0``,
-    ``git_head == HEAD`` and ``tree_dirty is False``; legacy evidence without
-    ``git_head`` is stale.  Unreadable/malformed JSON is simply not present.
+    The field set is the one ``bin/spec-status`` renders (and the one frozen by
+    spec §3.8): ``id``, ``cmd``, ``evidence``, ``hash_matches``, ``exit_code``,
+    ``passing``, ``present``, ``stale``, ``git_head``, ``tree_dirty``,
+    ``scope_sha256``.  ``present`` means the file exists and its
+    ``spec_sha256`` matches; ``stale`` means the evidence cannot prove the
+    current revision (missing/invalid ``git_head``, a different ``HEAD``, or
+    ``tree_dirty`` not false); ``passing`` is ``present and exit_code == 0 and
+    not stale``.  Unreadable/malformed JSON is "not present", never an
+    exception.  The id is validated through :func:`evidence_path`, so no path
+    outside ``verify/`` is ever touched.
     """
-    path = root / VERIFY_REL / f"{check_id}.json"
-    if not path.is_file():
-        return False, False
+    rel = (VERIFY_REL / f"{check_id}.json").as_posix()
+    result: dict[str, object] = {
+        "id": check_id,
+        "cmd": cmd,
+        "evidence": None,
+        "hash_matches": False,
+        "exit_code": None,
+        "passing": False,
+        "present": False,
+        "stale": True,
+        "git_head": None,
+        "tree_dirty": None,
+        "scope_sha256": None,
+    }
+    path = evidence_path(root, check_id)
+    if path is None or not path.is_file():
+        return result
+    result["evidence"] = rel
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return False, False
+        return result
     if not isinstance(data, dict):
-        return False, False
+        return result
     record_digest = data.get("spec_sha256")
-    if not isinstance(record_digest, str) or record_digest != digest:
-        return False, False
     exit_code = data.get("exit_code")
     if not isinstance(exit_code, int) or isinstance(exit_code, bool):
         exit_code = None
     evidence_head = data.get("git_head")
     evidence_dirty = data.get("tree_dirty")
-    passing = (
-        exit_code == 0
-        and isinstance(evidence_head, str)
-        and head is not None
-        and evidence_head == head
-        and evidence_dirty is False
+    evidence_scope = data.get("scope_sha256")
+    result["exit_code"] = exit_code
+    result["git_head"] = evidence_head if isinstance(evidence_head, str) else None
+    result["tree_dirty"] = evidence_dirty if isinstance(evidence_dirty, bool) else None
+    result["scope_sha256"] = evidence_scope if isinstance(evidence_scope, str) else None
+    hash_matches = (
+        isinstance(record_digest, str) and digest is not None and record_digest == digest
     )
-    return True, passing
+    # Missing field / different revision / dirty tree -> stale (the goal, not a bug).
+    stale = (
+        not isinstance(evidence_head, str)
+        or head is None
+        or evidence_head != head
+        or evidence_dirty is not False
+    )
+    result["hash_matches"] = hash_matches
+    result["present"] = hash_matches
+    result["stale"] = stale
+    result["passing"] = hash_matches and exit_code == 0 and not stale
+    return result
+
+
+def evidence_state(
+    root: Path,
+    spec: Path,
+    text: str | None,
+    digest: str | None,
+    head: str | None,
+    approvals_dir: Path | None = None,
+) -> dict[str, object]:
+    """The one state/evidence renderer shared by ``spec-status`` and callers.
+
+    Inputs are the caller's read of the spec (``text`` is ``None`` when the file
+    is unreadable/missing, ``digest`` is the sha256 of the same bytes, ``head``
+    is the project ``HEAD``) -- so several reports can share one read and one
+    ``git rev-parse``.  The result always carries:
+
+    ``state``
+        ``INTAKE`` (spec unreadable/missing), ``INACTIVE`` (index, undeclared,
+        ``archive/**``, any non-active location), ``SPEC_DESIGN`` (no valid
+        approval), ``APPROVED`` (valid approval, no checks or no evidence),
+        ``VERIFY`` (some evidence present but not every check passing),
+        ``DONE`` (every check passing), or ``INVALID`` (the ``dod`` block is
+        malformed, an id is unsafe or an id is duplicated).
+    ``checks``
+        the rendered evidence rows (empty for non-contracts and for
+        ``INVALID``: a broken block never produces a readable path).
+    ``approval_record``
+        ``str`` path of the valid record, else ``None``.
+    ``active``
+        strict location predicate (``is_active_spec``), independent of class.
+    ``role``, ``archived``, ``dod_present``, ``spec_sha256``, ``errors``
+        supporting fields.  ``errors`` is non-empty **iff** ``state ==
+        "INVALID"``; a *missing* ``dod`` fence is not an error here (a draft
+        without checks is legal and simply cannot reach ``DONE``), while a
+        present-but-broken block is: callers must treat ``INVALID`` as a hard
+        failure rather than as ``APPROVED`` (spec §3.8).
+
+    The ``DONE``/staleness formula is unchanged (spec §3.11):
+
+    $$
+    \\text{DONE} \\iff \\forall c:\\ c.exit\\_code = 0
+    \\land c.spec\\_sha256 = \\operatorname{sha256}(spec)
+    \\land c.git\\_head = HEAD \\land c.tree\\_dirty = \\text{false}
+    $$
+
+    ``INACTIVE`` is the caller-facing answer for non-contracts: they have no
+    lifecycle.  ``spec-status`` maps it to JSON ``state: null`` for
+    non-contract roles and archived files, as its contract requires.
+    """
+    root = Path(root).resolve()
+    raw_spec = Path(spec)
+    try:
+        resolved = raw_spec.resolve()
+    except OSError:
+        resolved = raw_spec
+    result: dict[str, object] = {
+        "state": "INTAKE",
+        "role": "undeclared",
+        "active": False,
+        "archived": False,
+        "approval_record": None,
+        "checks": [],
+        "dod_present": False,
+        "errors": (),
+        "spec_sha256": digest,
+    }
+    if text is None:
+        return result
+    role = classify(text)
+    active = is_active_spec(root, resolved)
+    result["role"] = role
+    result["active"] = active
+    result["archived"] = is_archived_spec(root, resolved)
+    if role != "spec" or not active:
+        result["state"] = "INACTIVE"
+        return result
+
+    parsed = dod_checks_strict(text)
+    result["dod_present"] = parsed.present
+    record_file, _record = find_valid_approval(root, resolved, approvals_dir)
+    if record_file is not None:
+        result["approval_record"] = str(record_file)
+    if parsed.present and parsed.errors:
+        result["state"] = "INVALID"
+        result["errors"] = parsed.errors
+        return result
+    checks = [
+        _render_check(root, check_id, cmd, digest, head)
+        for check_id, cmd in parsed.checks
+    ]
+    result["checks"] = checks
+    if record_file is None:
+        result["state"] = "SPEC_DESIGN"
+    elif not checks:
+        result["state"] = "APPROVED"
+    elif all(check["passing"] for check in checks):
+        result["state"] = "DONE"
+    elif any(check["present"] for check in checks):
+        result["state"] = "VERIFY"
+    else:
+        result["state"] = "APPROVED"
+    return result
 
 
 def contract_state(root: Path, spec: Path, approvals_dir: Path | None = None) -> str:
     """Derived lifecycle state of one spec, read-only, without ``spec-status``.
 
-    The derivation mirrors ``bin/spec-status`` exactly (first rule wins):
+    A thin string view over :func:`evidence_state` -- the single renderer, so
+    ``bin/spec-status`` and ``bin/spec-retire``/``bin/spec-approve`` can never
+    disagree about a state.  The derivation (first rule wins):
 
     $$
     \\begin{aligned}
     \\text{spec missing} &\\to \\text{INTAKE} \\\\
     \\text{index/undeclared/archive} &\\to \\text{INACTIVE} \\\\
+    \\text{malformed/unsafe/duplicate dod} &\\to \\text{INVALID} \\\\
     \\text{no valid approval} &\\to \\text{SPEC\\_DESIGN} \\\\
     \\text{no dod checks} &\\to \\text{APPROVED} \\\\
     \\text{every check passing} &\\to \\text{DONE} \\\\
@@ -1130,9 +1884,11 @@ def contract_state(root: Path, spec: Path, approvals_dir: Path | None = None) ->
     \\end{aligned}
     $$
 
-    ``INACTIVE`` is the caller-facing answer for non-contracts (index,
-    undeclared, ``archive/**``): they have no lifecycle.  DONE requires the
-    attested evidence (exit 0, matching digest, ``git_head == HEAD``,
+    ``INVALID`` is the explicit answer for a contract whose ``dod`` block cannot
+    be trusted (spec §3.8); it is never ``APPROVED`` and never ``DONE``, so a
+    caller that only skips ``DONE`` (``spec-approve --all``) still sees the
+    problem, and ``spec-status`` must report it as a hard error.  DONE requires
+    the attested evidence (exit 0, matching digest, ``git_head == HEAD``,
     ``tree_dirty`` false), not a clean tree at read time.
     """
     root = Path(root).resolve()
@@ -1142,29 +1898,10 @@ def contract_state(root: Path, spec: Path, approvals_dir: Path | None = None) ->
         text = payload.decode("utf-8")
     except (OSError, UnicodeDecodeError):
         return "INTAKE"
-    try:
-        resolved = spec.resolve()
-    except OSError:
-        resolved = spec
-    if classify(text) != "spec" or not is_active_spec(root, resolved):
-        return "INACTIVE"
-    record_file, _record = find_valid_approval(root, resolved, approvals_dir)
-    if record_file is None:
-        return "SPEC_DESIGN"
-    check_ids = dod_check_ids(text)
-    if not check_ids:
-        return "APPROVED"
-    digest = sha256_hex(payload)
-    head = git_head(root)
-    present = False
-    passing = True
-    for check_id in check_ids:
-        check_present, check_passing = _evidence_state(root, check_id, digest, head)
-        present = present or check_present
-        passing = passing and check_passing
-    if passing:
-        return "DONE"
-    return "VERIFY" if present else "APPROVED"
+    state = evidence_state(
+        root, spec, text, sha256_hex(payload), git_head(root), approvals_dir
+    )
+    return str(state["state"])
 
 
 #: The exhaustive set of ENV prefixes ``canon_command`` may normalise away --
@@ -1279,33 +2016,48 @@ def is_heavy_command(cmd: str) -> bool:
 
 __all__ = [
     "APPROVALS_DIR",
+    "ARCHIVE_REL",
     "CANON_ENV",
+    "DOD_ID_MAX_LEN",
+    "DOD_ID_RE",
+    "DOD_MISSING_ERROR",
     "HOME",
     "INDEX_TOKENS",
     "POLICY_FENCE",
     "RETENTION_VALUES",
     "SPEC_REL",
     "VERIFY_REL",
+    "ApprovalRecord",
     "Conflict",
+    "DodChecks",
+    "FenceOccurrence",
     "PolicyError",
     "Scope",
     "ScopeReport",
     "active_specs",
     "approval_conflicts",
+    "approvals_dir_from",
     "approved_scopes",
     "atomic_write",
     "canon_command",
     "classify",
+    "classify_approval_records",
     "command_kind",
     "contract_state",
     "declared_token",
     "dod_check_ids",
+    "dod_checks_strict",
+    "dod_id_problem",
+    "evidence_path",
+    "evidence_state",
+    "fence_occurrences",
     "find_root",
     "find_valid_approval",
     "git_head",
     "glob_match",
     "glob_regex",
     "is_active_spec",
+    "is_archived_spec",
     "is_heavy_command",
     "norm_spec_path",
     "now_iso",
@@ -1321,10 +2073,12 @@ __all__ = [
     "scope_report",
     "sha256_hex",
     "slugify",
+    "spec_approval_records",
     "spec_dir",
     "spec_files",
     "spec_rel",
     "specs_and_indexes",
+    "static_prefix",
     "tracked_files",
     "tree_dirty",
     "worktree_snapshot",

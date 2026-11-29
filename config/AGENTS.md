@@ -61,28 +61,45 @@ and is **always refused** for `docs/**`.
   3. target extraction — a writer whose paths cannot be parsed is blocked
      **fail-closed** (`apply_patch`/`patch` without paths, unknown writer without
      parseable paths);
-  4. exempt paths (`~/.config/opencode/**`,
-     `~/.local/share/opencode/approvals/**`,
-     `~/.local/share/opencode/audit/**`, `/tmp/opencode/**`);
-  5. `<root>/.slim/spec/**` — always writable, including `archive/**` (putting a
+  4. **trust anchors** — a tool write to
+     `~/.config/opencode/{plugins,bin,command}/**`,
+     `~/.local/share/opencode/approvals/**` or
+     `~/.local/share/opencode/audit/**` is refused as `trust-anchor`, before
+     exemptions and before any root lookup. Reads of the same paths stay allowed
+     (step 2). `bash` remains the honest bypass;
+  5. **logical + canonical root** — every target is resolved twice:
+     `path.resolve` (no symlink resolution) and the realpath of the nearest
+     existing ancestor. One view inside a gated root while the other is outside,
+     or a dangling link under `.slim/**`, is `path-escape`, fail-closed;
+  6. exempt paths — only for non-anchor paths (`~/.config/opencode/**`,
+     `/tmp/opencode/**`); a path that realpaths into a gated project is still
+     gated;
+  7. **`docs/**` — always refused** (GOV-2) by logical **and** canonical path,
+     before scopes, before the serena cache and before `GATE-OFF`, for
+     `edit`/`write`/`multiedit`/`apply_patch`/`patch` **and** the serena MCP
+     writers (`replace_content`, `replace_in_files`, `replace_symbol_body`,
+     `insert_before_symbol`, `insert_after_symbol`, `rename_symbol`,
+     `safe_delete_symbol`). Reason `docs-immutable`; a `docs -> documentation`
+     alias or a dangling link under `.slim/**` does not open it; a human edits
+     `docs/**` in an editor or relaunches with the global kill switch;
+  8. **gate-control** — `<root>/.slim/GATE-OFF` and `<root>/ARCH.md` are
+     human-only and hardcoded: a tool write is refused as `gate-control` even
+     with `allow: ["**"]`. A marker created by a human outside the tool loop
+     still opens the project; it is checked after gate-control and never opens
+     `docs/**` or the two gate-control paths;
+  9. `<root>/.slim/spec/**` — always writable, including `archive/**` (putting a
      spec into the archive needs no mandate and grants none);
-  6. `<root>/.slim/drafts/**` — always writable agent scratch (no approval
+ 10. `<root>/.slim/drafts/**` — always writable agent scratch (no approval
      needed, grants no mandate; non-authoritative, never committed);
-  7. **`docs/**` — always refused** (GOV-2): before scopes, before the serena
-     cache and before `GATE-OFF`, for `edit`/`write`/`multiedit`/`apply_patch`/
-     `patch` **and** the serena MCP writers (`replace_content`,
-     `replace_in_files`, `replace_symbol_body`, `insert_before_symbol`,
-     `insert_after_symbol`, `rename_symbol`, `safe_delete_symbol`). Reason
-     `docs-immutable`; a human edits `docs/**` in an editor or relaunches with
-     the global kill switch;
-  8. `<root>/.serena/**` — writable (agent cache);
-  9. `<root>/.slim/GATE-OFF` — writable, but it **never** opens `docs/**`;
- 10. mandate: the target is covered by some `allow` pattern and by no `deny`
+ 11. `<root>/.serena/**` — writable (agent cache);
+ 12. mandate: the target is covered by some `allow` pattern and by no `deny`
      pattern of an *active approved contract* in `<root>/.slim/spec/*.md`
-     (non-recursive); mandates of several contracts are unioned, `deny` wins;
- 11. otherwise `[SPEC-GATE BLOCKED]` with the reason
-     (`docs-immutable` / `no-mandate` / `deny:<pattern>` / `no-approval` /
-     `inactive-spec`) and the human hint.
+     (non-recursive); the scope domain is the canonical-relative path; mandates
+     of several contracts are unioned, `deny` wins;
+ 13. otherwise `[SPEC-GATE BLOCKED]` with the reason
+     (`docs-immutable` / `gate-control` / `trust-anchor` / `path-escape` /
+     `no-mandate` / `deny:<pattern>` / `no-approval` / `inactive-spec`) and the
+     human hint.
 - **`scope` fence (the only mandate).** First fenced block whose info string is
   exactly `scope`, JSON body `{"allow": [...], "deny": [...]}`; glob semantics:
   `*` (any run without `/`), `?` (one non-`/` char), `[abc]`/`[a-z]`/`[!abc]`,
@@ -90,6 +107,9 @@ and is **always refused** for `docs/**`.
   A missing or invalid fence, bad JSON/types, unsafe patterns (absolute, `~`,
   `\`, `..`, empty) or an empty `allow` grant **nothing**. Editing the spec —
   including its `scope` — changes the hash and **invalidates** the approval.
+  More than one `scope` or `dod` fence is refused by `spec-approve` (with line
+  numbers): `parse_fences` is first-wins, so the block a human reviews may
+  differ from the one the gate reads.
 - **File classes in `.slim/spec/` (GOV-7).** The status line declares the role:
   `roadmap`/`index` token ⇒ portfolio **index** (not a contract: no mandate, no
   `dod` circuit, no lifecycle state — `ROADMAP.md` is one); any other token ⇒
@@ -104,6 +124,10 @@ and is **always refused** for `docs/**`.
   archived specs are dead by location. The sanctioned tool is `bin/spec-retire`:
   an agent may run `spec-retire <slug> --done` on a `DONE` contract with
   `Retention: task`; `--force` and `Retention: standing` are human-only.
+  `--done` and `--force` are mutually exclusive (the CLI refuses both), and an
+  `INVALID` contract is never retired, `--force` included. On success (and on
+  `--dry-run`) the CLI prints the `deny` set that stops applying: the archived
+  contract is no longer an active mandate.
 - **Audit trail:** every gated decision is appended to
   `~/.local/share/opencode/audit/spec-gate.jsonl` as
   `{"ts","sessionID","tool","targets","root","decision","reason","spec"}` —
@@ -113,15 +137,22 @@ and is **always refused** for `docs/**`.
   `~/.config/opencode/bin/spec-approve <your-spec>`, where `<your-spec>` is a
   bare slug (resolved as `cwd/.slim/spec/<slug>`, then `<slug>.md`, then up the
   ancestor chain), a path, or a directory; **with no argument it only previews**
-  (`--list`), `--all` approves every contract of the project and `--changed`
-  skips the ones that are already valid. It flips the spec status line to
-  `approved` and stamps
+  (`--list`). It flips the spec status line to `approved` and stamps
   `- **Утверждено:** <ISO8601> (human)`, **then** hashes the post-flip payload
-  into `~/.local/share/opencode/approvals/<rootHash>/<16hex>-<slug>.json`. Editing
-  the spec afterwards changes the hash and **invalidates** the approval; a second
-  approval of an unchanged spec rewrites only the record, never the spec, so
-  existing evidence stays valid (never use `--restamp` casually: it rewrites the
-  stamp, changes the bytes and drops `DONE → VERIFY`).
+  into `~/.local/share/opencode/approvals/<rootHash>/<16hex>-<slug>.json`
+  (`<16hex> = sha256(absolute spec path)[:16]`).
+  **Truthfulness:** `unchanged` is printed only when a valid record's
+  `spec_sha256` equals the current bytes; nothing is written and `approved_at`
+  is not refreshed. An edited approved spec is refused (exit 2) until the human
+  reviews the printed `previous_sha256`/scope/DoD/retention and passes
+  `--restamp`, which rewrites the stamp, prints a diff and records the new bytes
+  (evidence becomes stale: `DONE → VERIFY`). A text-approved spec with no record
+  at all is `recorded` for a single target, while `--all`/`--changed` skip it as
+  `needs-record` (exit 3) unless `--record-missing` (or `--restamp`) is given.
+  `--all`/`--changed` also skip DONE, indexes and `undeclared`; `--include-done`
+  lifts only the DONE skip. A restamp/record adds `previous_sha256`,
+  `scope_allow`, `scope_deny`, `dod_ids` and `retention` to the record (readers
+  ignore unknown fields).
 - **Approval conflicts.** `deny` is **global**: it is checked over every active
   valid approval before any `allow`, so one contract's `deny` blocks that zone
   for all others. Therefore `deny` holds only guardrails (`docs/**`,
@@ -130,17 +161,27 @@ and is **always refused** for `docs/**`.
   `spec-approve`/`spec-preflight` compare the candidate with every valid
   approval: a `deny`-shadow (either direction) or a DoD `id` already backed by
   another spec's evidence is a hard error (nothing is written); `allow`/`allow`
-  overlap is a warning. `--all` skips `DONE` contracts.
+  overlap is a warning. With no git the tracked-file check is unavailable: a
+  `conflict-check-unavailable` warning is printed, and `--strict` refuses. For
+  new/untracked paths a conservative static-prefix `pattern-shadow` warning is
+  printed instead of a hard error (a heuristic, not proof). `--all` skips
+  `DONE`, indexes, `undeclared` and text-approved-without-record
+  (`needs-record`).
 - **An agent MAY run:** `bin/spec-new <name>` (scaffold a project: spec from
   `templates/spec-template.md`, the Diátaxis tree, `docs/adr/`, `README.md`,
   `.gitignore`, `git init`), `bin/spec-status [<path>] [--spec <slug|path>]
-  [--json]` (read-only derived state; **multi-spec**: by default it reports
-  every active contract and prints `index:`/`undeclared:` info lines, `--json`
-  is an array, `--spec` selects one — index/undeclared/archive only that way,
-  with `role`/`active`/`scope`/`worktree`), `bin/dod-run [--spec <slug|path>]`
-  (execute the approved DoD checks → `verify/<id>.json`; only active contracts
-  have a `dod` circuit — index/undeclared/archive are refused without writing
-  evidence), `bin/docs-lint [<path>] [--spec <slug|path>] [--json] [--quiet]`
+  [--brief] [--aging-days N] [--approvals-dir PATH] [--json]` (read-only derived
+  state; **multi-spec**: by default it reports every active contract and prints
+  `index:`/`undeclared:` info lines, `--json` is an array, `--spec` selects one —
+  index/undeclared/archive return `state: null` with `role`/`active`;
+  `INVALID` is exit 1; `--brief` prints
+  `orphans: evidence=N approval=M retired=R` and never mirrors project-level
+  flags into each contract), `bin/dod-run [--spec <slug|path>]` (requires a valid
+  approval for the current spec bytes; without one it exits 2 and writes no
+  evidence; then executes the DoD checks → `verify/<id>.json`; only active
+  contracts have a `dod` circuit — index/undeclared/archive are refused without
+  writing evidence),
+  `bin/docs-lint [<path>] [--spec <slug|path>] [--json] [--quiet]`
   (lints contracts only; also errors on a DoD check `id` duplicated inside one
   spec or shared by two contracts, because the flat `verify/<id>.json` store
   would be overwritten and one of them could never reach `DONE`),
@@ -149,20 +190,27 @@ and is **always refused** for `docs/**`.
   [--only <id>]... [--timeout <sec>]` (both read-only w.r.t. the repository:
   `spec-preflight` is the pre-approval consensus lint — it never writes and never
   executes; `wave-run` defaults to `--dry-run`, executes only with `--execute`,
-  and does so exclusively by delegating to `dod-run`), `bin/spec-retire <slug>
-  --done` (archive a `DONE` contract with `Retention: task`; `--force` and
-  `standing` are human-only).
+  and does so exclusively by delegating to `dod-run`, inheriting its
+  approval gate), `bin/spec-retire <slug> --done` (archive a `DONE` contract
+  with `Retention: task`; `--force` and `standing` are human-only).
 - **Human-only CLIs** (`~/.config/opencode/bin/`, not on `$PATH`): `spec-approve`
-  (`<slug>|<path>|<dir>`, `--all`, `--changed`, `--list`, `--restamp`, `--strict`,
-  `--approvals-dir PATH`; no argument only previews and never writes),
-  `spec-revoke` (`<slug>|<path>|<dir>` or `--all`; reverts the status and deletes
-  **only** the records of the specs it actually reverts — never the whole
-  project's; `--list` previews, `--approvals-dir PATH` retargets the store),
-  `spec-retire` (`<slug>|<path>`; `--force` and `Retention: standing` are
-  human-only; the TUI form is `/spec-retire`), `gate-off` / `gate-on`
-  (create/remove `.slim/GATE-OFF`). The human may also type
-  `/spec-approve <spec>` in the TUI (`command/spec-approve.md`; the shell block
-  runs in the client process, not as an agent tool).
+  (`<slug>|<path>|<dir>`, `--all`, `--changed`, `--list`, `--include-done`,
+  `--restamp`, `--record-missing`, `--strict`, `--approvals-dir PATH`; no
+  argument only previews and never writes), `spec-revoke`
+  (`<slug>|<path>|<dir>` or `--all`; reverts the status and deletes **only** the
+  records of the specs it actually reverts — never the whole project's;
+  `--list` previews, `--approvals-dir PATH` retargets the store), `gate-off` /
+  `gate-on` (create/remove `.slim/GATE-OFF`; the tool-write to the marker is
+  `gate-control`, so only a human outside the tool loop can create it).
+
+**Retire is not wholly human-only.** An agent may run `spec-retire <slug>
+--done` (above); `spec-retire --force` and `Retention: standing` are
+human-only. TUI shortcut: `/spec-retire`.
+
+The human may also type `/spec-approve <spec>` in the TUI
+(`command/spec-approve.md`; the shell block runs in the client process, not as
+an agent tool).
+
 - **Task state is derived, never stored.** There is no `.slim/state.json` and no
   `r6` counter. `bin/spec-status` computes `INTAKE → SPEC_DESIGN → APPROVED →
   VERIFY → DONE` read-only from the spec bytes, the approval records and
@@ -173,19 +221,36 @@ and is **always refused** for `docs/**`.
   false` (evidence v2, GOV-4); legacy evidence without `git_head`, or evidence
   from another revision / from a dirty tree, is **stale** and yields `VERIFY`,
   never `DONE` (each check carries a `stale` flag; the report shows the current
-  `worktree.head/dirty`). Templates: `templates/spec-template.md`,
+  `worktree.head/dirty`). `spec-status` and `contract_state` share one renderer
+  (`spec_scope.evidence_state`); index/`undeclared`/`archive/**` reports carry
+  `state: null` (archive: `active:false`), and a malformed, unsafe or duplicate
+  `dod` block is the explicit `INVALID` state (exit 1), never APPROVED/DONE.
+  `spec-status --approvals-dir PATH` (env fallback `OPENCODE_APPROVALS_DIR`)
+  selects the same store as `spec-approve`/`dod-run`; project-wide `orphans`
+  distinguishes `retired` (sanctioned archive) from `approval`, and flags stay
+  per contract. Templates: `templates/spec-template.md`,
   `templates/adr-template.md`; orchestrator-facing rules in
   `oh-my-opencode-slim/orchestrator_append.md`.
 - **DoD block:** the spec carries a fenced block whose info string is exactly
-  `dod`, with JSON body `{"checks":[{"id","cmd"}]}`. `bin/dod-run` executes it
-  (destructive commands are refused before execution, default timeout 900 s,
-  contract specs only) and writes `verify/<id>.json` — schema v2:
+  `dod`, with JSON body `{"checks":[{"id","cmd"}]}`. `bin/dod-run` first requires
+  a valid approval for the spec's current bytes (`spec_scope.find_valid_approval`);
+  without one it exits 2 with `error: no valid approval` and writes nothing, so a
+  draft/edited/archived contract can no longer execute commands through
+  `dod-run`/`wave-run --execute`. It then executes the checks (destructive
+  commands are refused before execution, default timeout 900 s, contract specs
+  only) and writes `verify/<id>.json` — schema v2:
   `{check, cmd, exit_code, started_at, finished_at, duration_s, spec,
   spec_sha256, tail, git_head, tree_dirty, scope_sha256}` — which **is
-  committed**: it is proof, not junk. The attestation triple is captured once
-  before the first check; commit everything outside `.slim/spec/**` and
+  committed**: it is proof, not junk. Ids are validated by one strict parser,
+  `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`; path separators, `.`/`..` segments,
+  absolute/empty ids, ids over 128 chars and duplicates are refused by
+  `spec-approve` (always, not only `--strict`), `dod-run` and `spec-preflight`;
+  `spec-status` reports them as `INVALID` (exit 1). Evidence is read only from
+  `verify/<id>.json`. The attestation triple is captured once before the first
+  check; commit everything outside `.slim/spec/**`, `.slim/drafts/**` and
   `verify/**` **before** `dod-run`, otherwise `tree_dirty=true` and `DONE` stays
-  unreachable. `bin/docs-lint` lints contracts only (index → at most a WARNING,
+  unreachable (`tree_dirty` ignores the drafts zone, so a scratch note does not
+  block DONE). `bin/docs-lint` lints contracts only (index → at most a WARNING,
   undeclared → exactly one ERROR), validates the `scope` fence (broken form =
   ERROR, missing/empty = WARNING) and errors when a DoD check `id` collides
   inside one spec or across two contracts (the flat `verify/<id>.json` store
@@ -199,12 +264,18 @@ and is **always refused** for `docs/**`.
   escape hatch, `docs/**` included). The `.slim/GATE-OFF` marker is per project
   and deliberately does **not** open `docs/**`.
 - **Rollback:** `rm ~/.config/opencode/plugins/spec-gate.ts` + restart.
-- **Honest limitation:** this is a **soft guardrail, not a security boundary** —
-  `bash` (`python -m *` is allowlisted), Code-Mode `execute` and the
-  `spec-new`/`dod-run` shell paths all sit outside the gate. `execute` carries no
-  path args and is unmodeled; an MCP writer may resolve a path from its own server
-  root (serena `relative_path`), so the checked path can differ from the written
-  one. Kernel-level read-only mounting belongs to the deferred oclab Stage 3.
+- **Honest limitation:** this is a **soft guardrail, not a security boundary**.
+  0.4.1 closes tool-path writes to the gate's trust anchors (`trust-anchor`) and
+  to `GATE-OFF`/`ARCH.md` (`gate-control`), and resolves logical+canonical paths
+  so a symlink cannot dodge `docs/**` or the project root. But `bash`
+  (`python -m *` is allowlisted), Code-Mode `execute` and the
+  `spec-new`/`dod-run` shell paths still sit outside the gate: a shell can write
+  the approval store, the plugin or `GATE-OFF` directly. `execute` carries no
+  path args and is unmodeled; an MCP writer may resolve a path from its own
+  server root (serena `relative_path`), so the checked path can differ from the
+  written one. Kernel-level read-only mounting belongs to the deferred oclab
+  Stage 3. 0.4.1 does **not** implement a freshness check over `scope_sha256`
+  (an ADR decision), worktree lanes, repo-scoped approvals or manifest fixes.
 
 ## Agents
 
@@ -422,10 +493,15 @@ The deprecated, inert `.opencode/` pack was deleted; global skills live in
   a release until `git push`": the remote is the trust boundary, because a local
   `.git` is rewritable by the same user.
 - **Approvals are host-local.** Approval records
-  (`~/.local/share/opencode/approvals/<rootHash>/<slug>.json`) are bound to the
-  absolute project-root path (`root_hash = sha256(str(root))[:16]`) and to the
-  absolute spec path in the record filename. Cloning or moving the repo makes
+  (`~/.local/share/opencode/approvals/<rootHash>/<16hex>-<slug>.json`, where
+  `rootHash = sha256(str(root))[:16]` and `<16hex> = sha256(absolute spec
+  path)[:16]`) are bound to the absolute project-root path and to the absolute
+  spec path in the record filename. Cloning or moving the repo makes
   approvals invisible (`SPEC_DESIGN`); recovery is human-only via
-  `spec-approve --all`. The portable artifact is `verify/**`: the `spec` field is
-  root-relative (POSIX), read with dual-accept (legacy absolute + relative), with
-  `spec_sha256` as the primary identity.
+  `spec-approve --all`. The record's core identity is `spec_sha256`; a restamp
+  also stores `previous_sha256`, `scope_allow`, `scope_deny`, `dod_ids` and
+  `retention` as additive evidence. The portable artifact is `verify/**`: the
+  `spec` field is root-relative (POSIX), read with dual-accept (legacy absolute
+  + relative), with `spec_sha256` as the primary identity. Matching `sha256` is
+  the only validation: a record written through `bash` is indistinguishable from
+  a human one.

@@ -5,6 +5,77 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/);
 версионирование — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.4.1] — 2026-11-29
+
+Fix-release целостности гейта: approval больше не «переодобряется» молча,
+tool-запись не подделывает якоря гейта, symlink не обходит `docs/**`, а `dod-run`
+не исполняет неодобренную спеку.
+
+### Added
+- **Approval truthfulness:** `spec-approve --record-missing`; режимы `recorded`
+  (одиночная цель) и `needs-record` (bulk, exit 3); `--restamp` печатает diff и
+  пишет аддитивные поля записи `previous_sha256`, `scope_allow`, `scope_deny`,
+  `dod_ids`, `retention`.
+- **Trust anchors:** tool-запись в `~/.config/opencode/{plugins,bin,command}/**`,
+  `approvals/**`, `audit/**` блокируется как `trust-anchor`; чтение тех же путей
+  разрешено. `bash` остаётся честным обходом.
+- **Gate-control:** `<root>/.slim/GATE-OFF` и `<root>/ARCH.md` hardcoded и
+  human-only для любого writer, независимо от `scope`; созданный человеком
+  `GATE-OFF` по-прежнему открывает проект.
+- **Logical + canonical path:** `path-escape` для symlink наружу; `docs/**`
+  проверяется по обоим видам; `docs -> documentation` и dangling symlink
+  fail-closed.
+- **DoD id safety:** один strict-парсер (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`);
+  unsafe/duplicate id отвергаются в `spec-approve`, `dod-run`, `spec-preflight`,
+  а `spec-status` даёт `INVALID` (exit 1); evidence читается только из
+  `verify/<id>.json`.
+- **`dod-run` approval gate:** без валидного approval для текущих байтов — exit 2,
+  ничего не исполняется, evidence не пишется; `wave-run --execute` наследует это
+  через `dod-run`.
+- **`spec-status`:** `--approvals-dir` + `OPENCODE_APPROVALS_DIR`; `--brief`
+  печатает `orphans: evidence=N approval=M retired=R`; `retired` отделён от
+  `orphan`; индекс/`undeclared`/`archive/**` дают `state: null`.
+- **`spec-retire`:** печатает `deny`-set, который перестаёт действовать; `--done`
+  и `--force` взаимоисключающие; `INVALID` не ретирится даже с `--force`.
+- **Conflict-check:** warning `conflict-check-unavailable` без git; conservative
+  `pattern-shadow` для untracked/новых путей (`--strict` — отказ на no-git).
+- **Write durability:** `atomic_write` с `flush`/`fsync`/directory-`fsync`;
+  `spec-approve` восстанавливает исходные байты спеки при сбое записи.
+
+### Changed
+- `spec-approve`: `unchanged` — только валидная запись с совпадающим
+  `spec_sha256` (ничего не пишется, `approved_at` не обновляется); правка
+  одобренной спеки требует `--restamp`; text-approved без записи не одобряется
+  bulk-режимом автоматически. `--all`/`--changed` пропускают DONE, индексы,
+  `undeclared` и `needs-record`.
+- Больше одного `scope`/`dod`-фенса — отказ `spec-approve` (first-wins читателя
+  не должен расходиться с проверенным блоком).
+- `spec-status`/`contract_state` используют один renderer; битый/unsafe/duplicate
+  `dod` — явный `INVALID` (exit 1), а не APPROVED/DONE; project-level флаги не
+  зеркалятся в каждый контракт.
+- `.slim/drafts/**` исключён из `tree_dirty` (симметрично `.slim/spec/**` и
+  `verify/**`), поэтому черновик не мешает `DONE`.
+
+### Fixed
+- README/AGENTS/orchestrator: версия `0.4.1`, `MANIFEST.json` — 58 файлов,
+  имя approval-записи `<16hex>-<slug>.json`, `--aging-days` вместо `--aging N`,
+  актуальные состояния портфеля — через `spec-status`/`ROADMAP.md`, а не
+  захардкоженный список.
+- Убрана двусмысленность `spec-retire`: агент — только `--done`;
+  `--force`/`Retention: standing` — человеку.
+- `AGENTS.md`: `--all` больше не описан как «одобряет все контракты» — он
+  пропускает DONE/индексы/`undeclared`/`needs-record`.
+
+### Deferred
+- **Freshness / `scope_sha256`:** freshness-проверка не реализована (поле в
+  evidence — только дайджест покрытых файлов); global cert / scope cert / hybrid —
+  отдельное решение с ADR. Формула `DONE` не менялась.
+- **Worktree lanes, repo-scoped approvals, namespaced evidence** —
+  отдельные контракты; 0.4.1 их не меняет.
+- **Manifest fixes** (selection, verify kind, source drift) —
+  `managed-supply-fix-p0`.
+- HMAC-подпись одобрений, wave-дедуп, `docs-fresh` — вне среза.
+
 ## [0.4.0] — 2026-11-29
 
 ### Added

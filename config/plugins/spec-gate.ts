@@ -29,8 +29,11 @@
  * Per-root opt-outs (a) `.slim/spec/**` and `.slim/drafts/**` (always
  * writable), (b) `.serena/**`
  * (per-project agent cache), (c) a `.slim/GATE-OFF` marker file (never applies
- * to `docs/**`). Exempt targets (`~/.config/opencode/**`, approvals, audit,
- * `/tmp/opencode/**`) never reach the gate.
+ * to `docs/**`, and never lets a tool write the marker or `ARCH.md`).
+ * Read-exempt targets (`~/.config/opencode/**`, approvals, audit,
+ * `/tmp/opencode/**`) never reach the gate for *reads*; for writers the trust
+ * anchors (`plugins/**`, `bin/**`, `command/**`, approvals, audit) are refused
+ * outright. `bash` can still bypass all of this — it is a soft guardrail.
  *
  * Every terminal decision for a *gated* call is appended to
  * `~/.local/share/opencode/audit/spec-gate.jsonl` (JSONL) as
@@ -171,26 +174,96 @@ function nearestExisting(p: string): string {
   }
 }
 
+/** One write target as two views of the same call (spec §3.2). */
+interface ResolvedTarget {
+  /** `path.resolve` of the raw path: no symlink resolution, no `..` left. */
+  logical: string
+  /** Realpath of the nearest existing ancestor plus the non-existing rest. */
+  canonical: string
+  /** True when the final component is a symlink that cannot be resolved. */
+  dangling: boolean
+}
+
 /**
- * Expand `~`, resolve relative paths against `directory`, collapse `.`/`..`,
- * realpath the nearest existing ancestor, and strip any trailing slash. The
- * result is an absolute path with no `..` segments.
+ * Final path of a symlink chain that does not resolve (spec §3.2). The chain is
+ * walked with `lstat` + `readlink`; a cycle or a missing link is reported as the
+ * current path so the caller can fail closed on it.
+ */
+function linkTarget(p: string): string {
+  let cur = p
+  for (let step = 0; step < 40; step++) {
+    let st: fs.Stats
+    try {
+      st = fs.lstatSync(cur)
+    } catch {
+      return path.resolve(cur)
+    }
+    if (!st.isSymbolicLink()) {
+      try {
+        return fs.realpathSync(cur)
+      } catch {
+        return path.resolve(cur)
+      }
+    }
+    let link: string
+    try {
+      link = fs.readlinkSync(cur)
+    } catch {
+      return path.resolve(cur)
+    }
+    cur = path.isAbsolute(link) ? path.resolve(link) : path.resolve(path.dirname(cur), link)
+  }
+  return path.resolve(cur)
+}
+
+/**
+ * Expand `~`, resolve relative paths against `directory`, and return both the
+ * logical absolute path and its canonical realpath (spec §3.2).
+ *
+ * - `logical` keeps the path the caller named (after `.`/`..` collapse);
+ * - `canonical` realpaths the nearest existing ancestor and appends the
+ *   non-existing rest, so intermediate symlinks are followed;
+ * - a final-component symlink is resolved explicitly. When it dangles, the
+ *   unresolved link target is returned with `dangling: true`: callers must not
+ *   treat a dangling link under `.slim/**` as writable.
+ */
+function resolveTarget(p: string, directory: string): ResolvedTarget {
+  const expanded = expandTilde(p)
+  const logical = path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(directory, expanded)
+  const anchor = nearestExisting(logical)
+  let canonical: string
+  let dangling = false
+  if (anchor === logical) {
+    try {
+      canonical = fs.realpathSync(logical)
+    } catch {
+      // `lstat` succeeded but `realpath` failed: the final component is a
+      // dangling symlink (or a loop). Keep its target and flag the failure.
+      dangling = true
+      canonical = linkTarget(logical)
+    }
+  } else {
+    let real = anchor
+    try {
+      real = fs.realpathSync(anchor)
+    } catch {
+      real = anchor
+    }
+    const rest = logical.slice(anchor.length)
+    canonical = rest ? path.join(real, rest) : real
+  }
+  canonical = path.resolve(canonical)
+  if (canonical.length > 1) canonical = canonical.replace(/\/+$/, "")
+  return { logical, canonical, dangling }
+}
+
+/**
+ * Canonical absolute target (no `..` segments, symlinks resolved through the
+ * nearest existing ancestor). Kept as the single-path compatibility surface;
+ * `resolveTarget` is the full logical + canonical view.
  */
 function canonicalize(p: string, directory: string): string {
-  const expanded = expandTilde(p)
-  const absolute = path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(directory, expanded)
-  const anchor = nearestExisting(absolute)
-  let real = anchor
-  try {
-    real = fs.realpathSync(anchor)
-  } catch {
-    real = anchor
-  }
-  const rest = absolute.slice(anchor.length)
-  let out = rest ? path.join(real, rest) : real
-  out = path.resolve(out)
-  if (out.length > 1) out = out.replace(/\/+$/, "")
-  return out
+  return resolveTarget(p, directory).canonical
 }
 
 function isUnder(target: string, dir: string): boolean {
@@ -206,14 +279,57 @@ function isDirectory(p: string): boolean {
   }
 }
 
-/** Minimal scratch/config/state exemptions, checked before any `findRoot` walk. */
+/**
+ * Read exemptions (spec §3.1): scratch/config/state paths a reader may always
+ * touch. Read-only tools return before the gate anyway; as a *write* exemption
+ * this applies only to non-anchor paths — the trust anchors below are refused
+ * for every writer.
+ */
+const READ_EXEMPT = [CONFIG_DIR, APPROVALS_DIR, AUDIT_DIR, TMP_DIR]
+
+/**
+ * Trust anchors of the gate itself (spec §3.1/§3.3). A tool write here would
+ * let an agent forge an approval record, rewrite the plugin or the human-only
+ * CLIs, or edit the audit journal — so it is refused outright, before
+ * exemptions and before `findRoot`. `bash` remains the honest bypass.
+ */
+const WRITE_DENY = [
+  path.join(CONFIG_DIR, "plugins"),
+  path.join(CONFIG_DIR, "bin"),
+  path.join(CONFIG_DIR, "command"),
+  APPROVALS_DIR,
+  AUDIT_DIR,
+]
+
 function isExempt(target: string): boolean {
-  return (
-    isUnder(target, CONFIG_DIR) ||
-    isUnder(target, APPROVALS_DIR) ||
-    isUnder(target, AUDIT_DIR) ||
-    isUnder(target, TMP_DIR)
-  )
+  return READ_EXEMPT.some((dir) => isUnder(target, dir))
+}
+
+/** True when a tool write to `target` would modify a trust anchor. */
+function isWriteDenied(target: string): boolean {
+  return WRITE_DENY.some((dir) => isUnder(target, dir))
+}
+
+/** Realpath when possible, the input path otherwise. */
+function realpathOr(p: string): string {
+  try {
+    return fs.realpathSync(p)
+  } catch {
+    return p
+  }
+}
+
+/**
+ * Two roots are the same project when their resolved realpaths agree. A project
+ * reached through a symlinked parent is one root viewed two ways, not an escape.
+ */
+function sameRoot(a: string, b: string): boolean {
+  if (path.resolve(a) === path.resolve(b)) return true
+  try {
+    return fs.realpathSync(a) === fs.realpathSync(b)
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -639,8 +755,20 @@ function isWriterByName(tool: string): boolean {
   return WRITER_NAME_RE.test(tool)
 }
 
+function dedupeTargets(items: ResolvedTarget[]): ResolvedTarget[] {
+  const seen = new Set<string>()
+  const out: ResolvedTarget[] = []
+  for (const item of items) {
+    const key = `${item.logical}\u0000${item.canonical}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(item)
+  }
+  return out
+}
+
 /**
- * Canonical absolute write targets for a tool call.
+ * Logical + canonical write targets for a tool call (spec §3.2).
  *
  * - Patch tools throw (fail closed) when no path can be parsed.
  * - Native `edit`/`write`/`multiedit` use the documented `filePath` schema plus
@@ -651,7 +779,7 @@ function isWriterByName(tool: string): boolean {
  *
  * Never throws for non-patch tools; an empty result is handled by the caller.
  */
-function extractTargets(tool: string, args: unknown, directory: string): string[] {
+function extractTargetPairs(tool: string, args: unknown, directory: string): ResolvedTarget[] {
   if (PATCH_TOOLS.has(tool)) {
     const a = (args ?? {}) as Record<string, unknown>
     const text = a.patchText ?? a.patch ?? a.diff
@@ -660,7 +788,7 @@ function extractTargets(tool: string, args: unknown, directory: string): string[
     }
     const raw = extractPatchPaths(text)
     if (raw.length === 0) throw new SpecGateError(blockUnparseablePatch(tool))
-    return dedupe(raw.map((r) => canonicalize(r, directory)))
+    return dedupeTargets(raw.map((r) => resolveTarget(r, directory)))
   }
 
   const raw: string[] = []
@@ -693,7 +821,12 @@ function extractTargets(tool: string, args: unknown, directory: string): string[
     }
   }
 
-  return dedupe(raw.map((r) => canonicalize(r, directory)))
+  return dedupeTargets(raw.map((r) => resolveTarget(r, directory)))
+}
+
+/** Canonical-only compatibility surface (pre-existing tests consume strings). */
+function extractTargets(tool: string, args: unknown, directory: string): string[] {
+  return dedupe(extractTargetPairs(tool, args, directory).map((t) => t.canonical))
 }
 
 // ---------------------------------------------------------------------------
@@ -707,27 +840,43 @@ interface Decision {
 }
 
 /**
- * Decide one canonical target inside `root`. Preconditions handled by the
- * caller: kill-switch, read-only allowlist, exemptions, `findRoot`.
+ * Decide one target inside `root` (spec §3.2). Preconditions handled by the
+ * caller: kill-switch, read-only allowlist, trust anchors, `findRoot` for both
+ * the logical and the canonical path.
  *
- * Order is normative and terminal: spec dir -> drafts -> docs (always) ->
- * serena cache -> GATE-OFF -> mandate of active valid contracts -> block.
+ * Order is normative and terminal: docs (logical OR canonical) -> gate-control
+ * (.slim/GATE-OFF, ARCH.md) -> spec dir -> drafts -> serena cache -> GATE-OFF
+ * marker -> mandate of active valid contracts -> block. The marker is checked
+ * only after gate-control, so a human-created marker opens the project but
+ * never lets a tool rewrite the marker or the policy fence.
  */
-function decideTarget(root: string, target: string): Decision {
+function decideTarget(root: string, canonical: string, logical: string = canonical): Decision {
+  const target = logical
+  // docs is immutable by logical path AND by resolved path: a `docs` alias
+  // (symlink) must not open the subtree.
+  if (docsBlocked(root, target) || docsBlocked(root, canonical)) {
+    return { allow: false, reason: "docs-immutable", spec: null }
+  }
+  // Gate-control: human-only, independent of scopes, approvals and the marker.
+  const marker = path.join(root, OFF_MARKER_REL)
+  const policy = path.join(root, "ARCH.md")
+  if (target === marker || canonical === marker || target === policy || canonical === policy) {
+    return { allow: false, reason: "gate-control", spec: null }
+  }
   if (isSpecPath(root, target)) return { allow: true, reason: "spec-dir", spec: null }
   if (isDraftPath(root, target)) return { allow: true, reason: "drafts-zone", spec: null }
-  if (docsBlocked(root, target)) return { allow: false, reason: "docs-immutable", spec: null }
   if (isUnder(target, path.join(root, SERENA_REL))) {
     return { allow: true, reason: "serena-cache", spec: null }
   }
-  if (fs.existsSync(path.join(root, OFF_MARKER_REL))) {
+  if (fs.existsSync(marker)) {
     return { allow: true, reason: "gate-off", spec: null }
   }
   const scan = approvalScan(root)
   if (scan.approvals.length === 0) {
     return { allow: false, reason: scan.records > 0 ? "inactive-spec" : "no-approval", spec: null }
   }
-  const rel = posixRelative(root, target)
+  // The scope domain stays canonical: patterns describe real repository paths.
+  const rel = posixRelative(root, canonical)
   // deny has priority over any allow, across all active contracts
   for (const approval of scan.approvals) {
     if (approval.scope === null) continue
@@ -772,6 +921,14 @@ function blockGated(root: string, target: string, decision: Decision): string {
     )
     return lines.join("\n")
   }
+  if (decision.reason === "gate-control") {
+    lines.push(
+      `Gate-control paths (${path.join(".slim", "GATE-OFF")} and ARCH.md) are human-only:`,
+      `tool writes are refused independently of scopes, approvals and the marker.`,
+      `Use the human-only CLIs (gate-off / gate-on) or edit ARCH.md outside the tool loop.`,
+    )
+    return lines.join("\n")
+  }
   lines.push(
     `This project is gated per spec. A write is allowed only when it is covered by the`,
     `scope fence of an active, human-approved contract directly in the spec directory:`,
@@ -807,6 +964,35 @@ function blockUnparseableWriter(tool: string): string {
     `[SPEC-GATE BLOCKED] could not parse any file targets from the ${tool} call.`,
     `Refusing a writer whose file targets cannot be parsed: the write cannot be`,
     `verified against the spec gate, so it fails closed.`,
+  ].join("\n")
+}
+
+function blockTrustAnchor(target: string): string {
+  return [
+    `[SPEC-GATE BLOCKED] refusing to write ${target}`,
+    ``,
+    `Reason:         trust-anchor`,
+    ``,
+    `This path is a trust anchor of the gate itself: plugin source, human-only CLIs,`,
+    `approval records or the audit journal. Tool-driven writes are always refused,`,
+    `independently of approvals and scopes; a human edits these paths directly.`,
+    `Reading them remains allowed.`,
+  ].join("\n")
+}
+
+function blockPathEscape(root: string | null, logical: string, canonical: string): string {
+  return [
+    `[SPEC-GATE BLOCKED] refusing to write ${logical}`,
+    ``,
+    `Project root:   ${root ?? "—"}`,
+    `Reason:         path-escape`,
+    `Logical:        ${logical}`,
+    `Canonical:      ${canonical}`,
+    ``,
+    `The logical path and its resolved (realpath) target disagree about the project`,
+    `boundary: a symlink would write outside the gated tree, or a dangling link would`,
+    `create a file whose real location cannot be verified. Such targets fail closed.`,
+    `Write through the real path (inside the project) instead of a symlink alias.`,
   ].join("\n")
 }
 
@@ -1114,24 +1300,84 @@ function evaluate(input: { tool: string; sessionID: string }, output: { args: un
   if (READ_ONLY_TOOLS.has(input.tool)) return
 
   // 3. Extract targets. Fail closed for a writer with no parseable target.
-  const targets = extractTargets(input.tool, output.args, directory)
-  if (targets.length === 0) {
+  const pairs = extractTargetPairs(input.tool, output.args, directory)
+  if (pairs.length === 0) {
     if (isWriterByName(input.tool)) throw new SpecGateError(blockUnparseableWriter(input.tool))
     return
   }
+  // Canonical strings for the audit line (pre-existing journal shape).
+  const targets = dedupe(pairs.map((p) => p.canonical))
 
-  // 4/5. Exempt targets and non-gated roots are skipped without an audit.
+  // 4/5. Trust anchors and non-gated roots are terminal/skip.
   // 6-11. Per-target decision; the first refusal is terminal.
   let gatedRoot: string | null = null
   let allowedReason: string | null = null
   let allowedSpec: string | null = null
-  for (const target of targets) {
-    if (isExempt(target)) continue
-    const root = findRoot(target)
-    if (root === null) continue
+  for (const pair of pairs) {
+    const { logical, canonical, dangling } = pair
+
+    // Trust anchors (spec §3.1/§3.3): a writer may never target them, whatever
+    // the root, the approvals or the scopes. Reads returned at step 2 already.
+    if (isWriteDenied(logical) || isWriteDenied(canonical)) {
+      audit({
+        ts: new Date().toISOString(),
+        sessionID: input.sessionID,
+        tool: input.tool,
+        targets,
+        root: "",
+        decision: "blocked",
+        reason: "trust-anchor",
+        spec: null,
+      })
+      throw new SpecGateError(blockTrustAnchor(logical))
+    }
+
+    // Both views must agree on the project boundary (spec §3.2). A path whose
+    // logical form is inside a gated root while its realpath escapes it (or the
+    // reverse) would dodge the gate; fail closed as path-escape.
+    const rootL = findRoot(logical)
+    const rootC = findRoot(canonical)
+    if (rootL === null && rootC === null) {
+      // Also the read-exempt scratch/config paths: no gated root contains them.
+      continue
+    }
+    // Non-anchor config/tmp paths keep their write exemption; a realpath into a
+    // gated project is still gated (rootC non-null), so a symlink cannot smuggle.
+    if (isExempt(logical) && (rootC === null || isExempt(canonical))) continue
+    if (rootL === null || rootC === null || !sameRoot(rootL, rootC)) {
+      const escapeRoot = realpathOr(rootC ?? rootL!)
+      audit({
+        ts: new Date().toISOString(),
+        sessionID: input.sessionID,
+        tool: input.tool,
+        targets,
+        root: escapeRoot,
+        decision: "blocked",
+        reason: "path-escape",
+        spec: null,
+      })
+      throw new SpecGateError(blockPathEscape(escapeRoot, logical, canonical))
+    }
+
+    const root = rootC
     if (gatedRoot === null) gatedRoot = root
-    const decision = decideTarget(root, target)
+    const decision = decideTarget(root, canonical, logical)
     if (decision.allow) {
+      // A dangling symlink under `.slim/**` has no verifiable real location:
+      // fail closed even when the logical view would otherwise be writable.
+      if (dangling && isUnder(logical, path.join(root, ".slim"))) {
+        audit({
+          ts: new Date().toISOString(),
+          sessionID: input.sessionID,
+          tool: input.tool,
+          targets,
+          root,
+          decision: "blocked",
+          reason: "path-escape",
+          spec: null,
+        })
+        throw new SpecGateError(blockPathEscape(root, logical, canonical))
+      }
       if (allowedReason === null) {
         allowedReason = decision.reason
         allowedSpec = decision.spec
@@ -1149,7 +1395,7 @@ function evaluate(input: { tool: string; sessionID: string }, output: { args: un
       reason: decision.reason,
       spec: decision.spec,
     })
-    throw new SpecGateError(blockGated(root, target, decision))
+    throw new SpecGateError(blockGated(root, logical, decision))
   }
 
   // All targets cleared. Record an allowed decision if any were gated.
@@ -1249,8 +1495,12 @@ export default {
  */
 export const __test = {
   canonicalize,
+  resolveTarget,
+  resolve_target: resolveTarget,
   findRoot,
   isExempt,
+  isWriteDenied,
+  is_write_denied: isWriteDenied,
   isSpecPath,
   isDraftPath,
   docsBlocked,
@@ -1258,6 +1508,7 @@ export const __test = {
   approvalScan,
   activeApprovals: (root: string) => approvalScan(root).approvals,
   extractTargets,
+  extractTargetPairs,
   isWriterByName,
   specSlug,
   rootHash,
@@ -1307,4 +1558,6 @@ export const __test = {
   SERENA_REL,
   INDEX_TOKENS,
   READ_ONLY_TOOLS,
+  READ_EXEMPT,
+  WRITE_DENY,
 }

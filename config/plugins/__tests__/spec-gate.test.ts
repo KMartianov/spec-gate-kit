@@ -44,6 +44,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { homedir, tmpdir } from "node:os"
@@ -224,6 +225,33 @@ function makeProject(name: string, withSpec: boolean): string {
     mkdirSync(path.join(root, ".slim", "spec"), { recursive: true })
     writeFileSync(path.join(root, ".slim", "spec", "task.md"), fixtureSpec(), "utf8")
   }
+  return root
+}
+
+/** Spec text with an explicit mandate (used by the gate-control tests). */
+function scopedSpec(allow: string[], deny: string[] = []): string {
+  return [
+    "# Task",
+    "",
+    "- **Статус спецификации:** `draft`",
+    "",
+    "Scoped spec body.",
+    "",
+    "```scope",
+    JSON.stringify({ allow, deny }),
+    "```",
+    "",
+    "```dod",
+    JSON.stringify({ checks: [{ id: "noop", cmd: "true" }] }),
+    "```",
+    "",
+  ].join("\n")
+}
+
+function makeScopedProject(name: string, allow: string[], deny: string[] = []): string {
+  const root = makeProject(name, false)
+  mkdirSync(path.join(root, ".slim", "spec"), { recursive: true })
+  writeFileSync(path.join(root, ".slim", "spec", "task.md"), scopedSpec(allow, deny), "utf8")
   return root
 }
 
@@ -765,4 +793,159 @@ test("31. drafts detection is path-based, not name-based", () => {
   assert.equal(__test.isDraftPath(root, path.join(root, ".slim", "spec", "x.md")), false)
   // drafts is not a spec path and vice versa
   assert.equal(__test.isSpecPath(root, path.join(root, ".slim", "drafts", "x.md")), false)
+})
+
+// --- trust anchors (§3.1) ---------------------------------------------------
+//
+// Writer tools may never touch the gate's own trust anchors, even though those
+// paths stay readable and non-anchor `~/.config/opencode` paths keep the old
+// exemption.
+
+test("32. tool writes to trust anchors are blocked; reads and non-anchors are not", async () => {
+  const anchors = [
+    path.join(FAKE_HOME, ".local", "share", "opencode", "approvals", "forged.json"),
+    path.join(FAKE_HOME, ".config", "opencode", "plugins", "spec-gate.ts"),
+    path.join(FAKE_HOME, ".config", "opencode", "bin", "spec-approve"),
+    path.join(FAKE_HOME, ".config", "opencode", "command", "spec-approve.md"),
+    path.join(FAKE_HOME, ".local", "share", "opencode", "audit", "spec-gate.jsonl"),
+  ]
+
+  for (const target of anchors) {
+    for (const tool of ["write", "edit"]) {
+      const msg = await expectBlocked("/", tool, { filePath: target })
+      assert.match(msg, /\[SPEC-GATE BLOCKED\]/)
+      assert.match(msg, /trust-anchor/)
+      const last = JSON.parse(auditLines().at(-1)!)
+      assert.equal(last.decision, "blocked")
+      assert.equal(last.reason, "trust-anchor")
+    }
+    // Reading the same paths stays allowed (read-only allowlist, step 2).
+    await expectAllowed("/", "read", { filePath: target })
+  }
+
+  // A non-anchor config path keeps the historical read/write exemption.
+  await expectAllowed("/", "write", { filePath: path.join(FAKE_HOME, ".config", "opencode", "skills", "note.md") })
+  // ...and `/tmp/opencode` is not a trust anchor either.
+  await expectAllowed("/", "write", { filePath: path.join("/tmp/opencode", "scratch.md") })
+})
+
+// --- gate-control (§3.3) ----------------------------------------------------
+
+test("33. .slim/GATE-OFF and ARCH.md are human-only even with allow: [\"**\"]", async () => {
+  const root = makeScopedProject("gate-control", ["**"])
+  approve(root)
+
+  // The mandate covers everything, so the ordinary path is allowed.
+  await expectAllowed(root, "write", { filePath: path.join(root, "src", "ok.ts") })
+
+  const markerMsg = await expectBlocked(root, "write", { filePath: path.join(root, ".slim", "GATE-OFF") })
+  assert.match(markerMsg, /gate-control/)
+  const policyMsg = await expectBlocked(root, "write", { filePath: path.join(root, "ARCH.md") })
+  assert.match(policyMsg, /gate-control/)
+  assert.equal(JSON.parse(auditLines().at(-1)!).reason, "gate-control")
+
+  // A marker created by a human (outside the tool loop) still opens the gate...
+  writeFileSync(path.join(root, ".slim", "GATE-OFF"), "", "utf8")
+  await expectAllowed(root, "write", { filePath: path.join(root, "src", "after-marker.ts") })
+  assert.equal(JSON.parse(auditLines().at(-1)!).reason, "gate-off")
+
+  // ...but it never opens docs and never unlocks the gate-control paths.
+  assert.match(
+    await expectBlocked(root, "write", { filePath: path.join(root, "docs", "guide.md") }),
+    /docs-immutable/,
+  )
+  assert.match(
+    await expectBlocked(root, "write", { filePath: path.join(root, ".slim", "GATE-OFF") }),
+    /gate-control/,
+  )
+  assert.match(await expectBlocked(root, "write", { filePath: path.join(root, "ARCH.md") }), /gate-control/)
+})
+
+// --- logical + canonical paths (§3.2) ---------------------------------------
+
+test("34. a symlink escaping the project root is blocked as path-escape", async () => {
+  const root = makeProject("symlink-escape", true)
+  const outside = path.join(BASE, "outside-escape")
+  mkdirSync(outside, { recursive: true })
+  symlinkSync(outside, path.join(root, "src", "escape"), "dir")
+
+  const target = path.join(root, "src", "escape", "x.ts")
+  const resolved = __test.resolveTarget(target, root)
+  assert.equal(resolved.logical, target)
+  assert.equal(resolved.canonical, path.join(outside, "x.ts"))
+
+  const msg = await expectBlocked(root, "write", { filePath: target })
+  assert.match(msg, /path-escape/)
+  const last = JSON.parse(auditLines().at(-1)!)
+  assert.equal(last.decision, "blocked")
+  assert.equal(last.reason, "path-escape")
+})
+
+test("35. a docs symlink alias does not open docs", async () => {
+  const root = makeProject("docs-alias", true)
+  mkdirSync(path.join(root, "documentation"), { recursive: true })
+  symlinkSync("documentation", path.join(root, "docs"), "dir")
+
+  const msg = await expectBlocked(root, "write", { filePath: path.join(root, "docs", "guide.md") })
+  assert.match(msg, /docs-immutable/)
+})
+
+test("36. .slim/drafts symlinked to docs and dangling .slim links fail closed", async () => {
+  // The whole drafts zone is a symlink to docs.
+  const alias = makeProject("drafts-to-docs", true)
+  mkdirSync(path.join(alias, "docs"), { recursive: true })
+  symlinkSync("../docs", path.join(alias, ".slim", "drafts"), "dir")
+  assert.match(
+    await expectBlocked(alias, "write", { filePath: path.join(alias, ".slim", "drafts", "x.md") }),
+    /docs-immutable/,
+  )
+
+  // A single dangling draft link whose target would be created under docs.
+  const danglingDocs = makeProject("dangling-docs", true)
+  mkdirSync(path.join(danglingDocs, "docs"), { recursive: true })
+  mkdirSync(path.join(danglingDocs, ".slim", "drafts"), { recursive: true })
+  symlinkSync(
+    path.join(danglingDocs, "docs", "new.md"),
+    path.join(danglingDocs, ".slim", "drafts", "x.md"),
+  )
+  assert.match(
+    await expectBlocked(danglingDocs, "write", { filePath: path.join(danglingDocs, ".slim", "drafts", "x.md") }),
+    /docs-immutable/,
+  )
+
+  // A dangling link under .slim whose target is inside the root but outside
+  // drafts has no verifiable real location: fail closed as path-escape.
+  const danglingInside = makeProject("dangling-inside", true)
+  mkdirSync(path.join(danglingInside, ".slim", "drafts"), { recursive: true })
+  symlinkSync(
+    path.join(danglingInside, "newdir", "file.md"),
+    path.join(danglingInside, ".slim", "drafts", "y.md"),
+  )
+  const msg = await expectBlocked(danglingInside, "write", {
+    filePath: path.join(danglingInside, ".slim", "drafts", "y.md"),
+  })
+  assert.match(msg, /path-escape/)
+})
+
+test("37. .slim/drafts traversal normalizes before any zone exemption", async () => {
+  const root = makeScopedProject("drafts-traversal", ["**"])
+  approve(root)
+
+  // `..` collapses first: the spec and mandate zones stay reachable.
+  await expectAllowed(root, "write", { filePath: `${root}/.slim/drafts/../spec/evil.md` })
+  await expectAllowed(root, "write", { filePath: `${root}/.slim/drafts/../../src/ok.ts` })
+
+  // ...but a traversal that lands in docs is docs, not drafts.
+  const msg = await expectBlocked(root, "write", { filePath: `${root}/.slim/drafts/../../docs/x.md` })
+  assert.match(msg, /docs-immutable/)
+})
+
+test("38. resolveTarget keeps logical and canonical views (and canonicalize stays compatible)", () => {
+  const root = P.noGate
+  const real = realpathSync(root)
+  const resolved = __test.resolveTarget("src/../src/a.ts", root)
+  assert.equal(resolved.logical, path.join(root, "src", "a.ts"))
+  assert.equal(resolved.canonical, path.join(real, "src", "a.ts"))
+  assert.equal(resolved.dangling, false)
+  assert.equal(__test.canonicalize("src/../src/a.ts", root), resolved.canonical)
 })

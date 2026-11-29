@@ -3,8 +3,8 @@
 
 Usage:
     spec-approve [<slug>|<path/to/spec.md>|<dir>] [--all] [--changed] [--list]
-                 [--include-done] [--restamp] [--strict] [--approvals-dir PATH]
-                 [--help]
+                 [--include-done] [--restamp] [--record-missing] [--strict]
+                 [--approvals-dir PATH] [--help]
 
 A spec is a ``*.md`` file directly in ``<root>/.slim/spec`` whose declared
 status line carries a token outside the reserved ``{roadmap, index}`` set
@@ -14,21 +14,33 @@ status line carries a token outside the reserved ``{roadmap, index}`` set
 the record against the current spec bytes).  Readers match a record by its
 ``spec`` path and ``spec_sha256``, never by filename.
 
+Truthfulness (spec §3.4): ``unchanged`` is only ever derived from a *valid*
+approval record, never from the text.  A text-approved spec whose record is
+stale (the bytes were edited after the human approved them) is refused until
+the human explicitly re-approves it with ``--restamp``, which prints the diff
+it re-approves.  A text-approved spec with no record at all (a cloned or lost
+store) is ``recorded``: the current bytes are recorded as they are and the spec
+is not touched -- but only as an explicitly targeted action, never
+automatically from ``--all``/``--changed`` (those skip it as ``needs-record``
+until ``--record-missing`` or ``--restamp`` is given).
+
 The tool is the only writer of approval records; every write is atomic and
-readback-verified.  Re-approving an unchanged spec rewrites only the record,
-never the spec, so existing ``verify/<id>.json`` evidence (GOV-4) stays valid.
+readback-verified.  Re-approving an unchanged spec writes nothing at all: the
+valid record already covers those bytes, so existing ``verify/<id>.json``
+evidence (GOV-4) stays valid and ``approved_at`` never moves.
 
 Before flipping, the candidate is compared with every *valid* approval
 (``spec_scope.approval_conflicts``): ``deny`` is global, so a deny-shadow in
 either direction, or a DoD id whose evidence already belongs to another spec,
 refuses the approval with exit 2 and writes nothing.  An ``allow``/``allow``
-overlap is only a warning.
+overlap, a ``pattern-shadow`` and a ``conflict-check-unavailable`` (no git) are
+warnings; ``--strict`` turns the last one into a refusal as well.
 """
 
 from __future__ import annotations
 
+import difflib
 import json
-import os
 import re
 import sys
 from dataclasses import dataclass
@@ -42,8 +54,8 @@ SPEC_REL = spec_scope.SPEC_REL
 
 USAGE = """Usage:
     spec-approve [<slug>|<path/to/spec.md>|<dir>] [--all] [--changed] [--list]
-                 [--include-done] [--restamp] [--strict] [--approvals-dir PATH]
-                 [--help]
+                 [--include-done] [--restamp] [--record-missing] [--strict]
+                 [--approvals-dir PATH] [--help]
 
 Record a human approval of a spec for the spec-gate plugin. Only active
 contracts (``*.md`` directly in ``<root>/.slim/spec``, declared token outside
@@ -67,37 +79,62 @@ Modes/flags:
   --include-done    in --all/--changed, also process contracts whose derived
                     state is DONE (skipped by default: DONE is terminal in
                     practice; retire it with spec-retire, do not re-approve)
-  --restamp         on an already-approved spec, rewrite the stamp; WARNING: the
-                    evidence for this spec becomes stale (DONE may drop to VERIFY)
-  --strict          treat scope/dod problems as refusals (exit 2) instead of warnings
+  --restamp         re-approve a spec whose bytes changed (or re-stamp an
+                    unchanged one): prints the diff, rewrites the Утверждено
+                    stamp and records the new bytes. WARNING: evidence for this
+                    spec becomes stale (DONE may drop to VERIFY)
+  --record-missing  in --all/--changed, record the current bytes of a
+                    text-approved spec that has no approval record at all
+                    (lost/cloned store). A targeted ``spec-approve <slug>``
+                    does that already; bulk runs never do it implicitly
+  --strict          treat scope/dod problems and a conflict check that could
+                    not run (no git) as refusals (exit 2) instead of warnings
   --approvals-dir PATH
                     approvals store to read AND write (env fallback:
                     OPENCODE_APPROVALS_DIR); default ~/.local/share/opencode/approvals
   -h, --help        show this help
 
+Truthfulness:
+  ``unchanged`` requires a valid record whose ``spec_sha256`` equals the
+  current bytes; the text alone never proves an approval.  A text-approved
+  spec whose record no longer matches (edited after approval) is refused until
+  ``--restamp`` is given; the refusal prints ``previous_sha256`` and the
+  current ``scope.allow``/``scope.deny``, ``dod`` ids and ``Retention`` so the
+  human can review exactly what changed.  A text-approved spec with no record
+  is ``recorded`` (single target) or skipped as ``needs-record`` (bulk).
+
 Conflicts:
   ``deny`` is global: it is checked over every active valid approval before
   any ``allow``.  Before flipping, the candidate is compared with every valid
   approval.  A deny-shadow (candidate allow vs. existing deny, or candidate
-  deny vs. existing allow) or a DoD id already backed by another spec's
-  evidence is an ERROR: exit 2, nothing written.  An allow/allow overlap is a
-  warning and does not block.  Fix a hard conflict by retiring the old
-  contract (``spec-retire <old>``) or narrowing its ``deny``; non-goals do not
-  belong in ``deny`` at all.
+  deny vs. existing allow), an ``invalid-check`` (an unsafe ``dod`` id) or a
+  DoD id already backed by another spec's evidence is an ERROR: exit 2,
+  nothing written.  An allow/allow overlap, a pattern-level shadow on new or
+  untracked paths (also between two candidates of one --all batch) and an
+  unavailable conflict check (no git) are WARNINGS; ``--strict`` refuses on an
+  unavailable check.  Fix a hard conflict by
+  retiring the old contract (``spec-retire <old>``) or narrowing its ``deny``;
+  non-goals do not belong in ``deny`` at all.
+
+Fences:
+  More than one ``scope`` or ``dod`` fence is refused (with line numbers):
+  readers are first-wins, so the block a human reviews may differ from the one
+  the gate reads.  An unsafe/duplicate ``dod`` id or malformed ``dod`` JSON is
+  refused even without ``--strict``; a *missing* ``dod`` fence is a warning.
 
 Exit codes:
-  0  success (including --list; nothing refused in --all/--changed)
+  0  success (including --list; nothing refused or missing in --all/--changed)
   1  input/resolution error, or a post-write gate confirmation failed
   2  refused: wrong class (index/undeclared), inactive location (archive),
-     outside .slim/spec, an approval conflict, or a --strict scope/dod
-     violation; nothing written
-  3  partial success in --all/--changed (some approved, some refused)
+     outside .slim/spec, an approval conflict, a duplicate fence, an invalid
+     dod block, a stale approval without --restamp, or a --strict violation;
+     nothing written (a stale refusal leaves the previous record intact)
+  3  partial success in --all/--changed (some approved, some refused, or
+     text-approved specs skipped with needs-record)
 """
 
 STATUS_TOKEN_RE = re.compile(r"`[^`]*`|'[^']*'|\"[^\"]*\"|[^\s`'\"]+")
-APPROVED_LINE_RE = re.compile(
-    r"^[ \t]*-[ \t]*\*\*Утверждено:\*\*.*$", re.MULTILINE
-)
+APPROVED_LINE_RE = re.compile(r"^[ \t]*-[ \t]*\*\*Утверждено:\*\*(.*)$", re.MULTILINE)
 
 
 class Fatal(Exception):
@@ -111,7 +148,9 @@ class Fatal(Exception):
 
 @dataclass
 class Outcome:
-    kind: str  # "approved" | "unchanged" | "refused" | "conflict"
+    # "approved" | "restamped" | "recorded" | "unchanged" | "needs-record"
+    # | "refused" | "conflict"
+    kind: str
     digest: str | None = None
     message: str = ""
     gate: str = "no-approval"  # "allow" | "no-mandate" | "no-approval"
@@ -170,12 +209,10 @@ def expand_dir(hit: Path) -> list[Path]:
 
 
 def resolve_approvals_dir(opt: str | None) -> Path:
-    if opt is not None:
-        return Path(opt).expanduser()
-    env = os.environ.get("OPENCODE_APPROVALS_DIR")
-    if env:
-        return Path(env).expanduser()
-    return spec_scope.APPROVALS_DIR
+    """``--approvals-dir``, then ``OPENCODE_APPROVALS_DIR``, then the default."""
+    return spec_scope.approvals_dir_from(
+        Path(opt).expanduser() if opt is not None else None
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -191,78 +228,46 @@ def atomic_write(target: Path, payload: bytes) -> None:
         raise Fatal(f"cannot write {target}: {exc}") from exc
 
 
-# ---------------------------------------------------------------------------
-# Approval record store
-# ---------------------------------------------------------------------------
-
-
-def _iter_records(record_dir: Path):
-    """Yield ``(record_file, record_or_None, resolved_spec_or_None)``."""
-    if not record_dir.is_dir():
-        return
-    for record_file in sorted(record_dir.glob("*.json")):
-        try:
-            data = json.loads(record_file.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-            yield record_file, None, None
-            continue
-        if not isinstance(data, dict):
-            yield record_file, None, None
-            continue
-        raw = data.get("spec")
-        resolved: Path | None = None
-        if isinstance(raw, str):
-            try:
-                resolved = Path(raw).expanduser().resolve()
-            except OSError:
-                resolved = None
-        yield record_file, data, resolved
-
-
-def write_record(
-    root: Path, spec: Path, digest: str, stamp: str, approvals_dir: Path
-) -> Path:
-    """Write the approval record; migrate a legacy same-spec name, never clobber others."""
-    out_dir = approvals_dir / spec_scope.root_hash(root)
-    slug = spec_scope.slugify(spec)
-    target = out_dir / f"{spec_scope.sha256_hex(str(spec).encode('utf-8'))[:16]}-{slug}.json"
+def restore_spec(spec: Path, payload: bytes) -> None:
+    """Best-effort rollback of a status flip after a failed record write (§3.10)."""
     try:
-        out_dir.mkdir(parents=True, exist_ok=True)
+        spec_scope.atomic_write(spec, payload)
     except OSError as exc:
-        raise Fatal(f"cannot create approvals directory {out_dir}: {exc}") from exc
-
-    ours = spec.resolve()
-    for record_file, _data, resolved in _iter_records(out_dir):
-        if record_file == target:
-            if resolved is not None and resolved == ours:
-                continue  # our own record: atomically overwritten below
-            raise Fatal(
-                f"refusing to overwrite approval record for a different spec: {record_file}"
-            )
-        if resolved is not None and resolved == ours:
-            # Same spec under a different (legacy) filename: migrate it away.
-            try:
-                record_file.unlink()
-            except OSError as exc:
-                raise Fatal(f"cannot remove legacy approval record {record_file}: {exc}") from exc
-            print(f"migrated legacy record: {record_file}")
-
-    record = {
-        "root": str(root),
-        "spec": str(spec),
-        "spec_sha256": digest,
-        "task": slug,
-        "approved_by": "human",
-        "approved_at": stamp,
-    }
-    payload = (json.dumps(record, indent=2) + "\n").encode("utf-8")
-    atomic_write(target, payload)
-    return target
+        print(
+            f"spec-approve: error: cannot restore {spec} after a failed record "
+            f"write: {exc}",
+            file=sys.stderr,
+        )
+        return
+    print(f"spec-approve: restored the original bytes of {spec}", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------
-# Status-line flip (GOV-7)
+# Approval status-line helpers
 # ---------------------------------------------------------------------------
+
+
+def declared_stamp(text: str) -> str | None:
+    """The stamp value already on the ``Утверждено`` line, or ``None``."""
+    match = APPROVED_LINE_RE.search(text)
+    if match is None:
+        return None
+    value = match.group(1).strip()
+    if value.lower().endswith("(human)"):
+        value = value[: -len("(human)")].strip()
+    value = value.strip("`'\"").strip()
+    return value or None
+
+
+def text_is_approved(text: str) -> bool:
+    """The spec *claims* approval: an ``approved`` token AND a Утверждено line.
+
+    This is a claim, not an approval: only :func:`spec_scope.find_valid_approval`
+    proves one (spec §3.4).
+    """
+    return spec_scope.declared_token(text) == "approved" and bool(
+        APPROVED_LINE_RE.search(text)
+    )
 
 
 def mark_approved(text: str, stamp: str) -> str:
@@ -285,8 +290,218 @@ def mark_approved(text: str, stamp: str) -> str:
     return updated[: status.end()] + "\n" + line + updated[status.end() :]
 
 
+def print_diff(spec: Path, old: str, new: str) -> None:
+    """Unified diff of a restamp: exactly what the human is re-approving."""
+    diff = difflib.unified_diff(
+        old.splitlines(keepends=True),
+        new.splitlines(keepends=True),
+        fromfile=f"{spec.name} (before restamp)",
+        tofile=f"{spec.name} (after restamp)",
+        n=2,
+    )
+    for line in diff:
+        print(line.rstrip("\n"))
+
+
 # ---------------------------------------------------------------------------
-# Approval conflicts (spec §3.6)
+# Fence / DoD / retention checks (spec §3.4, §3.5)
+# ---------------------------------------------------------------------------
+
+
+def duplicate_fence_problem(text: str) -> str | None:
+    """Refuse a spec with more than one ``scope`` or ``dod`` fence.
+
+    ``parse_fences`` is first-wins, so a second block is silently ignored by
+    every reader: a human could review one mandate/dod set while the gate reads
+    another.  The message lists the opening line of every occurrence.
+    """
+    problems: list[str] = []
+    for info in ("scope", "dod"):
+        hits = spec_scope.fence_occurrences(text, info)
+        if len(hits) < 2:
+            continue
+        lines = ", ".join(str(hit.line) for hit in hits)
+        problems.append(
+            f"{len(hits)} '{info}' fences at lines {lines}: exactly one is allowed "
+            "(readers are first-wins, so the block a human reviews may differ from "
+            "the one the gate reads)"
+        )
+    return "; ".join(problems) or None
+
+
+def stale_approval_message(
+    spec: Path,
+    records: list[spec_scope.ApprovalRecord],
+    digest: str,
+    scope: spec_scope.Scope | None,
+    dod_ids: tuple[str, ...],
+    retention: str,
+) -> str:
+    """Refusal detail for a text-approved spec whose record no longer matches."""
+    lines = [
+        f"{spec.name} declares `approved`, but no approval record matches its "
+        "current bytes: the spec was edited after it was approved",
+        *review_lines(records, digest, scope, dod_ids, retention),
+        f"hint: review what changed and re-run `spec-approve {spec.stem} "
+        "--restamp` to re-approve the current bytes; a plain `spec-approve` "
+        "never silently re-approves an edited spec",
+    ]
+    return "\n".join(lines)
+
+
+def _previous_list(value: tuple[str, ...] | None) -> list[str] | None:
+    """Display form of an additive record list; ``None`` stays "unknown"."""
+    return list(value) if value is not None else None
+
+
+def review_lines(
+    records: list[spec_scope.ApprovalRecord],
+    digest: str,
+    scope: spec_scope.Scope | None,
+    dod_ids: tuple[str, ...],
+    retention: str,
+) -> list[str]:
+    """Previous vs current approval fields: what the human is asked to trust.
+
+    The previous *bytes* are not stored, so the byte diff cannot be reconstructed
+    from a record.  The additive §3.4 fields are: a record written by this tool
+    carries the mandate it approved, so a changed ``scope``/``dod``/``Retention``
+    is shown against its previous value -- the honest semantic diff available.
+    A legacy record without them only contributes its digest.
+    """
+    allow = list(scope.allow) if scope is not None else []
+    deny = list(scope.deny) if scope is not None else []
+    latest = latest_record(records)
+    lines: list[str] = []
+    if latest is not None:
+        stamp = latest.approved_at or "unknown stamp"
+        lines.append(
+            f"  previous_sha256: {latest.sha256 or 'unknown'}"
+            f"  ({latest.path.name}, approved_at {stamp})"
+        )
+    lines.append(f"  current_sha256:  {digest}")
+    fields: list[tuple[str, object, object]] = [
+        ("scope.allow", allow, _previous_list(latest.scope_allow) if latest else None),
+        ("scope.deny", deny, _previous_list(latest.scope_deny) if latest else None),
+        ("dod ids", list(dod_ids), _previous_list(latest.dod_ids) if latest else None),
+        ("Retention", retention, latest.retention if latest else None),
+    ]
+    for label, current, previous_value in fields:
+        suffix = ""
+        if previous_value is not None and previous_value != current:
+            suffix = f"  (was {previous_value})"
+        lines.append(f"  {label}: {current}{suffix}")
+    return lines
+
+
+def needs_record_message(spec: Path) -> str:
+    """Bulk-skip detail for a text-approved spec with no record at all."""
+    return (
+        f"{spec.name} declares `approved` but has no approval record for its bytes "
+        "(lost or cloned store); bulk approval never records that automatically: "
+        f"run `spec-approve {spec.stem} --record-missing` to record the current "
+        "bytes, or `spec-approve "
+        f"{spec.stem} --restamp` to re-approve them explicitly"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Approval record store
+# ---------------------------------------------------------------------------
+
+
+def _record_owner(root: Path, record_file: Path) -> Path | None:
+    """Spec a record file names, or ``None`` when absent/unattributable."""
+    if not record_file.is_file():
+        return None
+    try:
+        data = json.loads(record_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("spec"), str):
+        return None
+    return spec_scope.norm_spec_path(root, data["spec"])
+
+
+def latest_record(
+    records: list[spec_scope.ApprovalRecord],
+) -> spec_scope.ApprovalRecord | None:
+    """The record to cite as ``previous_sha256``: newest stamp, then file name."""
+    if not records:
+        return None
+    return max(records, key=lambda record: (record.approved_at or "", record.path.name))
+
+
+def write_record(
+    root: Path,
+    spec: Path,
+    digest: str,
+    stamp: str,
+    approvals_dir: Path,
+    *,
+    previous_sha256: str | None,
+    scope: spec_scope.Scope | None,
+    dod_ids: tuple[str, ...],
+    retention: str,
+) -> Path:
+    """Write the approval record; migrate a legacy same-spec name, never clobber others.
+
+    The new record is written atomically **before** any legacy filename of the
+    same spec is removed (spec §3.10): the previous record therefore survives a
+    failed write, and the caller restores the spec bytes, so an interrupted
+    approval can never destroy the only proof of the previous one.  The
+    additive §3.4 fields (``previous_sha256``, ``scope_allow``, ``scope_deny``,
+    ``dod_ids``, ``retention``) are written next to the frozen core keys;
+    readers ignore unknown fields.
+    """
+    out_dir = approvals_dir / spec_scope.root_hash(root)
+    slug = spec_scope.slugify(spec)
+    target = out_dir / f"{spec_scope.sha256_hex(str(spec).encode('utf-8'))[:16]}-{slug}.json"
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise Fatal(f"cannot create approvals directory {out_dir}: {exc}") from exc
+
+    ours = spec.resolve()
+    owner = _record_owner(root, target)
+    if owner is not None and owner != ours:
+        raise Fatal(
+            f"refusing to overwrite approval record for a different spec: {target}"
+        )
+    legacy = [
+        record.path
+        for record in spec_scope.spec_approval_records(root, spec, approvals_dir)
+        if record.path != target
+    ]
+
+    record = {
+        "root": str(root),
+        "spec": str(spec),
+        "spec_sha256": digest,
+        "task": slug,
+        "approved_by": "human",
+        "approved_at": stamp,
+        "previous_sha256": previous_sha256,
+        "scope_allow": list(scope.allow) if scope is not None else [],
+        "scope_deny": list(scope.deny) if scope is not None else [],
+        "dod_ids": list(dod_ids),
+        "retention": retention,
+    }
+    payload = (json.dumps(record, indent=2) + "\n").encode("utf-8")
+    atomic_write(target, payload)
+
+    for old in legacy:
+        try:
+            old.unlink()
+        except OSError as exc:
+            warn(f"could not remove legacy approval record {old}: {exc}")
+        else:
+            print(f"migrated legacy record: {old}")
+    return target
+
+
+# ---------------------------------------------------------------------------
+# Approval conflicts (spec §3.6, §3.9)
 # ---------------------------------------------------------------------------
 
 
@@ -294,6 +509,10 @@ def describe_conflict(conflict: spec_scope.Conflict) -> str:
     """One human-readable line: path -> pattern -> other contract."""
     if conflict.kind == "dod-history":
         return f"[dod-history] {conflict.path} already belongs to {conflict.spec}"
+    if conflict.kind == "invalid-check":
+        return f"[invalid-check] {conflict.path}: {conflict.detail}"
+    if conflict.kind == "conflict-check-unavailable":
+        return f"[conflict-check-unavailable] {conflict.detail}"
     pattern = "-" if conflict.pattern is None else conflict.pattern
     return (
         f"[{conflict.kind}] {conflict.path}: pattern {pattern!r} vs "
@@ -326,7 +545,60 @@ def report_hard_conflicts(spec: Path, hard: list[spec_scope.Conflict]) -> None:
     print(f"spec-approve: refused {spec.stem}: {CONFLICT_HINT}", file=sys.stderr)
 
 
-def _first_match(rel: str, patterns: list[str]) -> str | None:
+def unavailable_conflicts(
+    soft: list[spec_scope.Conflict],
+) -> list[spec_scope.Conflict]:
+    """The ``conflict-check-unavailable`` warnings (refused under ``--strict``)."""
+    return [conflict for conflict in soft if conflict.kind == "conflict-check-unavailable"]
+
+
+#: Governance zones that never create a mandate conflict (mirrors
+#: ``spec_scope``'s exemption of ``.slim/spec/**`` and ``verify/**``).
+CONFLICT_EXEMPT_ZONES = tuple(
+    rel.as_posix() for rel in (spec_scope.SPEC_REL, spec_scope.VERIFY_REL)
+)
+
+
+def _conflict_exempt_zone(prefix: str) -> bool:
+    """``.slim/spec/**`` and ``verify/**`` are outside the conflict domain."""
+    return any(
+        prefix == zone or prefix.startswith(zone + "/")
+        for zone in CONFLICT_EXEMPT_ZONES
+    )
+
+
+def pattern_shadow(candidate_pattern: str, existing_pattern: str) -> bool:
+    """Conservative static-prefix overlap between a candidate and another glob.
+
+    This is the pair-level twin of the rule ``spec_scope.approval_conflicts``
+    applies to a candidate vs a valid approval (the canonical predicate there is
+    internal to that function); it is composed from the public
+    :func:`spec_scope.static_prefix` and keeps the *same* two limits:
+
+    * both static prefixes must be non-empty -- a magic-first pattern
+      (``**/x``, ``[ab]/x``) matches anything and is skipped rather than
+      flooding the run with warnings;
+    * a prefix inside a conflict-exempt governance zone (``.slim/spec/**``,
+      ``verify/**``) never shadows.
+
+    One prefix being a string prefix of the other means the two globs *may*
+    describe the same zone.  This is explicitly a warning-grade heuristic, not
+    a proof; a tracked file decides a pair precisely and suppresses it.
+    """
+    candidate_prefix = spec_scope.static_prefix(candidate_pattern)
+    existing_prefix = spec_scope.static_prefix(existing_pattern)
+    if not candidate_prefix or not existing_prefix:
+        return False
+    if _conflict_exempt_zone(candidate_prefix) or _conflict_exempt_zone(
+        existing_prefix
+    ):
+        return False
+    return candidate_prefix.startswith(existing_prefix) or existing_prefix.startswith(
+        candidate_prefix
+    )
+
+
+def _first_match(rel: str, patterns: tuple[str, ...]) -> str | None:
     for pattern in patterns:
         if spec_scope.glob_match(rel, pattern):
             return pattern
@@ -344,21 +616,29 @@ def pair_conflicts(
 
     ``approval_conflicts`` compares a candidate with already-valid approvals;
     a bulk approval also has to prevent two candidates from shadowing each
-    other before the first record is written.
+    other before the first record is written.  For every tracked file, either
+    candidate's ``allow`` behind the other's ``deny`` is a ``deny-shadow``
+    error and two allows are a ``shared-writer`` warning.  A pair with no
+    tracked file (a new/untracked path) gets the conservative
+    ``pattern-shadow`` warning of spec §3.9 (:func:`pattern_shadow`, the same
+    static-prefix heuristic and limits as ``approval_conflicts``); a pair the
+    tracked-file check already decided is not reported twice.
     """
     left_scope = spec_scope.parse_scope(left_text)
     right_scope = spec_scope.parse_scope(right_text)
     if left_scope is None or right_scope is None:
         return []
     conflicts: list[spec_scope.Conflict] = []
+    decided: set[tuple[str, str, str]] = set()
     for rel in spec_scope.tracked_files(root):
         if rel.startswith(".slim/spec/") or rel.startswith("verify/"):
             continue
-        left_allow = _first_match(rel, left_scope.allow) is not None
-        right_allow = _first_match(rel, right_scope.allow) is not None
+        left_allow = _first_match(rel, left_scope.allow)
+        right_allow = _first_match(rel, right_scope.allow)
         left_deny = _first_match(rel, left_scope.deny)
         right_deny = _first_match(rel, right_scope.deny)
-        if left_allow and right_deny is not None:
+        if left_allow is not None and right_deny is not None:
+            decided.add((str(right), left_allow, right_deny))
             conflicts.append(
                 spec_scope.Conflict(
                     kind="deny-shadow",
@@ -369,7 +649,8 @@ def pair_conflicts(
                     detail="right deny blocks left",
                 )
             )
-        if right_allow and left_deny is not None:
+        if right_allow is not None and left_deny is not None:
+            decided.add((str(left), right_allow, left_deny))
             conflicts.append(
                 spec_scope.Conflict(
                     kind="deny-shadow",
@@ -380,7 +661,7 @@ def pair_conflicts(
                     detail="left deny blocks right",
                 )
             )
-        if left_allow and right_allow:
+        if left_allow is not None and right_allow is not None:
             conflicts.append(
                 spec_scope.Conflict(
                     kind="shared-writer",
@@ -389,6 +670,48 @@ def pair_conflicts(
                     pattern=None,
                     spec=str(right),
                     detail="both candidates allow this path",
+                )
+            )
+    # (2) pattern-level fallback for new/untracked paths: warning only, and
+    # never a second report of a pair the tracked-file check already decided.
+    for candidate_pattern in left_scope.allow:
+        for existing_pattern in right_scope.deny:
+            if (str(right), candidate_pattern, existing_pattern) in decided:
+                continue
+            if not pattern_shadow(candidate_pattern, existing_pattern):
+                continue
+            conflicts.append(
+                spec_scope.Conflict(
+                    kind="pattern-shadow",
+                    severity="warning",
+                    path=candidate_pattern,
+                    pattern=existing_pattern,
+                    spec=str(right),
+                    detail=(
+                        f"left allow {candidate_pattern!r} and right deny "
+                        f"{existing_pattern!r} have overlapping static prefixes; no "
+                        "tracked file decided this pair (static-prefix heuristic, not proof)"
+                    ),
+                )
+            )
+    for candidate_pattern in right_scope.allow:
+        for existing_pattern in left_scope.deny:
+            if (str(left), candidate_pattern, existing_pattern) in decided:
+                continue
+            if not pattern_shadow(candidate_pattern, existing_pattern):
+                continue
+            conflicts.append(
+                spec_scope.Conflict(
+                    kind="pattern-shadow",
+                    severity="warning",
+                    path=candidate_pattern,
+                    pattern=existing_pattern,
+                    spec=str(left),
+                    detail=(
+                        f"right allow {candidate_pattern!r} and left deny "
+                        f"{existing_pattern!r} have overlapping static prefixes; no "
+                        "tracked file decided this pair (static-prefix heuristic, not proof)"
+                    ),
                 )
             )
     left_ids = set(spec_scope.dod_check_ids(left_text))
@@ -413,13 +736,13 @@ def pair_conflicts(
 
 
 def confirm_gate(
-    root: Path, spec: Path, original_text: str, approvals_dir: Path
+    root: Path, spec: Path, text: str, approvals_dir: Path
 ) -> tuple[str, str]:
     """Prove the record validates and report the mandate size (GOV-1)."""
     _record_path, record = spec_scope.find_valid_approval(root, spec, approvals_dir)
     if record is None:
         return "no-approval", "gate: no-approval (the record did not validate)"
-    report = spec_scope.scope_report(original_text)
+    report = spec_scope.scope_report(text)
     count = len(report.scope.allow) if report.scope is not None else 0
     if count == 0:
         return "allow", f"gate: allow via {spec.stem} (scope grants nothing)"
@@ -427,7 +750,14 @@ def confirm_gate(
 
 
 def approve_one(
-    root: Path, spec: Path, *, restamp: bool, strict: bool, approvals_dir: Path
+    root: Path,
+    spec: Path,
+    *,
+    restamp: bool,
+    strict: bool,
+    record_missing: bool,
+    bulk: bool,
+    approvals_dir: Path,
 ) -> Outcome:
     try:
         payload = spec.read_bytes()
@@ -473,7 +803,13 @@ def approve_one(
             ),
         )
 
-    # scope / dod validation (WARNING by default, refusal under --strict).
+    # Ambiguous fences are refused outright: the human must review exactly the
+    # block the gate reads (spec §3.4).
+    duplicate = duplicate_fence_problem(text)
+    if duplicate is not None:
+        return Outcome("refused", message=duplicate)
+
+    # scope validation (WARNING by default, refusal under --strict).
     report = spec_scope.scope_report(text)
     problems: list[str] = []
     if not report.present:
@@ -484,57 +820,152 @@ def approve_one(
                 "invalid 'scope' fence: grants nothing: " + "; ".join(report.errors)
             )
         problems.extend(report.warnings)
-    if "dod" not in spec_scope.parse_fences(text):
+
+    # dod validation: a *present* block is parsed strictly and refused on any
+    # defect (unsafe/duplicate id, malformed JSON) even without --strict; a
+    # missing block is only a warning (the spec can never reach DONE).
+    parsed = spec_scope.dod_checks_strict(text)
+    if parsed.present and parsed.errors:
+        return Outcome(
+            "refused",
+            message=(
+                "invalid 'dod' fence: "
+                + "; ".join(parsed.errors)
+                + " (evidence is read only under verify/)"
+            ),
+        )
+    if not parsed.present:
         problems.append("no 'dod' fence: the spec can never reach DONE")
+
+    retention = spec_scope.retention_for(root, text)
+
     if strict and problems:
         return Outcome("refused", message="--strict: " + "; ".join(problems))
     for problem in problems:
         warn(problem)
 
-    # Approval conflicts (spec §3.6): a deny-shadow or a dod-history clash
-    # refuses the approval; an allow/allow overlap only warns.
+    # Approval conflicts (spec §3.6/§3.9): a deny-shadow, an invalid check or a
+    # dod-history clash refuses; overlaps/pattern shadows/unavailable checks warn.
     hard, soft = split_conflicts(
         spec_scope.approval_conflicts(root, spec, report.scope, approvals_dir)
     )
     if hard:
         return Outcome("conflict", message=CONFLICT_HINT, conflicts=tuple(hard))
+    if strict and unavailable_conflicts(soft):
+        return Outcome(
+            "refused",
+            message="--strict: " + describe_conflict(unavailable_conflicts(soft)[0]),
+        )
     for conflict in soft:
-        warn(f"allow/allow overlap (not blocking): {describe_conflict(conflict)}")
+        warn(f"{conflict.kind} (not blocking): {describe_conflict(conflict)}")
 
-    # Approval semantics: flip-before-hash, never re-write an already-approved spec.
-    already = spec_scope.declared_token(text) == "approved" and bool(
-        APPROVED_LINE_RE.search(text)
-    )
-    stamp = spec_scope.now_iso()
+    # Truthfulness (spec §3.4): the approval identity is the *record*, never the
+    # text.  `unchanged` is claimed only for a valid record covering these bytes.
+    digest = spec_scope.sha256_hex(payload)
+    _valid_path, valid_record = spec_scope.find_valid_approval(root, spec, approvals_dir)
+    records = spec_scope.spec_approval_records(root, spec, approvals_dir)
+    stamped = text_is_approved(text)
+    previous = latest_record(records)
+    previous_digest = previous.sha256 if previous is not None else None
 
-    if already and not restamp:
-        digest = spec_scope.sha256_hex(payload)
-        result_kind = "unchanged"
-    else:
-        if already and restamp:
+    if valid_record is not None and not restamp:
+        if not stamped:
             warn(
-                f"--restamp rewrites the Утверждено stamp of {spec.name}; evidence "
-                "for this spec becomes stale and the state may drop from DONE to VERIFY"
+                f"{spec.name} has a valid approval record for its current bytes but "
+                "does not declare `approved`; pass --restamp to re-stamp it"
             )
-        updated = mark_approved(text, stamp)
-        if updated == text or spec_scope.declared_token(updated) != "approved":
-            raise Fatal(
-                "status flip did not apply; check the exact 'Статус спецификации' line format"
-            )
-        new_payload = updated.encode("utf-8")
-        digest = spec_scope.sha256_hex(new_payload)
-        atomic_write(spec, new_payload)
-        try:
-            readback = spec_scope.sha256_hex(spec.read_bytes())
-        except OSError as exc:
-            raise Fatal(f"cannot read back spec {spec}: {exc}") from exc
-        if readback != digest:
-            raise Fatal("refusing to record an unverifiable approval: readback mismatch")
-        result_kind = "approved"
+        gate, gate_msg = confirm_gate(root, spec, text, approvals_dir)
+        return Outcome("unchanged", digest=digest, gate=gate, gate_msg=gate_msg)
 
-    write_record(root, spec, digest, stamp, approvals_dir)
-    gate, gate_msg = confirm_gate(root, spec, text, approvals_dir)
-    return Outcome(result_kind, digest=digest, gate=gate, gate_msg=gate_msg)
+    if stamped and valid_record is None:
+        # The text claims approval, but the store tells a different story.
+        if records and not restamp:
+            return Outcome(
+                "refused",
+                message=stale_approval_message(
+                    spec, records, digest, report.scope, parsed.ids, retention
+                ),
+            )
+        if not records and not restamp:
+            if bulk and not record_missing:
+                return Outcome("needs-record", message=needs_record_message(spec))
+            # `recorded`: an explicit human decision to trust the text-approved
+            # bytes; the spec is not modified and the claimed stamp is kept.
+            stamp = declared_stamp(text) or spec_scope.now_iso()
+            write_record(
+                root,
+                spec,
+                digest,
+                stamp,
+                approvals_dir,
+                previous_sha256=None,
+                scope=report.scope,
+                dod_ids=parsed.ids,
+                retention=retention,
+            )
+            gate, gate_msg = confirm_gate(root, spec, text, approvals_dir)
+            return Outcome("recorded", digest=digest, gate=gate, gate_msg=gate_msg)
+
+    # Flip / re-stamp: the only path that changes spec bytes.
+    stamp = spec_scope.now_iso()
+    if restamp and (valid_record is not None or records or stamped):
+        warn(
+            f"--restamp rewrites the Утверждено stamp of {spec.name}; evidence "
+            "for this spec becomes stale and the state may drop from DONE to VERIFY"
+        )
+    updated = mark_approved(text, stamp)
+    if spec_scope.declared_token(updated) != "approved":
+        raise Fatal(
+            "status flip did not apply; check the exact 'Статус спецификации' line format"
+        )
+    if updated == text:
+        new_payload = payload
+        spec_written = False
+    else:
+        new_payload = updated.encode("utf-8")
+        atomic_write(spec, new_payload)
+        spec_written = True
+    new_digest = spec_scope.sha256_hex(new_payload)
+    try:
+        if spec_written:
+            try:
+                readback = spec_scope.sha256_hex(spec.read_bytes())
+            except OSError as exc:
+                raise Fatal(f"cannot read back spec {spec}: {exc}") from exc
+            if readback != new_digest:
+                raise Fatal("refusing to record an unverifiable approval: readback mismatch")
+        write_record(
+            root,
+            spec,
+            new_digest,
+            stamp,
+            approvals_dir,
+            previous_sha256=previous_digest,
+            scope=report.scope,
+            dod_ids=parsed.ids,
+            retention=retention,
+        )
+    except Fatal:
+        # Never leave a flipped spec without its record (spec §3.10).
+        if spec_written:
+            restore_spec(spec, payload)
+        raise
+    if restamp:
+        print(f"restamp review for {spec.name}:")
+        for line in review_lines(
+            records, new_digest, report.scope, parsed.ids, retention
+        ):
+            print(line)
+        if spec_written:
+            print_diff(spec, text, updated)
+    gate, gate_msg = confirm_gate(root, spec, updated, approvals_dir)
+    restamped = restamp and (valid_record is not None or bool(records) or stamped)
+    return Outcome(
+        "restamped" if restamped else "approved",
+        digest=new_digest,
+        gate=gate,
+        gate_msg=gate_msg,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -542,16 +973,17 @@ def approve_one(
 # ---------------------------------------------------------------------------
 
 
-def approval_status(root: Path, spec: Path, approvals_dir: Path) -> str:
-    """``valid`` | ``stale`` | ``none`` for one spec (read-only)."""
+def approval_status(
+    root: Path, spec: Path, approvals_dir: Path, text: str | None
+) -> str:
+    """``valid`` | ``stale`` | ``needs-record`` | ``none`` for one spec."""
     _record_path, record = spec_scope.find_valid_approval(root, spec, approvals_dir)
     if record is not None:
         return "valid"
-    record_dir = approvals_dir / spec_scope.root_hash(root)
-    ours = spec.resolve()
-    for _record_file, _data, resolved in _iter_records(record_dir):
-        if resolved is not None and resolved == ours:
-            return "stale"
+    if spec_scope.spec_approval_records(root, spec, approvals_dir):
+        return "stale"
+    if text is not None and text_is_approved(text):
+        return "needs-record"
     return "none"
 
 
@@ -562,7 +994,6 @@ def run_list(root: Path, specs: list[Path], approvals_dir: Path) -> int:
             payload = spec.read_bytes()
             text: str | None = payload.decode("utf-8")
         except (OSError, UnicodeDecodeError):
-            payload = b""
             text = None
         if text is None:
             print(f"{spec.stem}  undeclared  —  none  none  no-approval")
@@ -576,8 +1007,7 @@ def run_list(root: Path, specs: list[Path], approvals_dir: Path) -> int:
             scope_cell = "invalid"
         else:
             scope_cell = "ok"
-        digest = spec_scope.sha256_hex(payload)
-        approval = approval_status(root, spec, approvals_dir)
+        approval = approval_status(root, spec, approvals_dir, text)
         if approval != "valid":
             gate_cell = "no-approval"
         elif (
@@ -610,12 +1040,16 @@ def run_single(root: Path, spec: Path, opts: dict, approvals_dir: Path) -> int:
             spec,
             restamp=opts["restamp"],
             strict=opts["strict"],
+            record_missing=opts["record_missing"],
+            bulk=False,
             approvals_dir=approvals_dir,
         )
     except Fatal as exc:
         die(exc.message, exc.code)
     if outcome.kind == "refused":
         die(outcome.message, 2)
+    if outcome.kind == "needs-record":
+        die(outcome.message, 3)
     if outcome.kind == "conflict":
         for conflict in outcome.conflicts:
             print(
@@ -631,6 +1065,13 @@ def run_single(root: Path, spec: Path, opts: dict, approvals_dir: Path) -> int:
         return 1
     if outcome.kind == "unchanged":
         print(f"already approved, unchanged (sha256 {outcome.digest[:12]})")
+    elif outcome.kind == "recorded":
+        print(
+            f"recorded approval for the current bytes "
+            f"(sha256 {outcome.digest[:12]}); the spec was not modified"
+        )
+    elif outcome.kind == "restamped":
+        print(f"restamped {spec} (sha256 {outcome.digest[:12]})")
     else:
         print(f"approved {spec} (sha256 {outcome.digest[:12]})")
     print(outcome.gate_msg)
@@ -643,6 +1084,7 @@ def run_bulk(root: Path, opts: dict, approvals_dir: Path) -> int:
     batch: list[Path] = []
     unchanged = 0
     skipped_done = 0
+    needs_record = 0
     for spec in spec_scope.spec_files(root):
         text = spec_scope.read_text(spec)
         kind = "undeclared" if text is None else spec_scope.classify(text)
@@ -656,11 +1098,27 @@ def run_bulk(root: Path, opts: dict, approvals_dir: Path) -> int:
             skipped_done += 1
             continue
         if opts["changed"]:
-            _record_path, record = spec_scope.find_valid_approval(root, spec, approvals_dir)
+            _record_path, record = spec_scope.find_valid_approval(
+                root, spec, approvals_dir
+            )
             if record is not None:
                 print(f"skipped {spec.stem} (unchanged)")
                 unchanged += 1
                 continue
+        if (
+            text is not None
+            and text_is_approved(text)
+            and not spec_scope.spec_approval_records(root, spec, approvals_dir)
+            and not (opts["restamp"] or opts["record_missing"])
+        ):
+            # A text-approved spec without any record is never recorded
+            # implicitly by a bulk run (spec §3.4): that needs an explicit act.
+            print(
+                f"skipped {spec.stem} (needs record: declares `approved` without an "
+                f"approval record; run `spec-approve {spec.stem} --record-missing`)"
+            )
+            needs_record += 1
+            continue
         batch.append(spec)
 
     # Conflict pre-scan: one hard conflict anywhere in the batch approves
@@ -674,7 +1132,15 @@ def run_bulk(root: Path, opts: dict, approvals_dir: Path) -> int:
         if text is None:
             continue
         texts[spec] = text
-        hard, _soft = scan_conflicts(root, spec, text, approvals_dir)
+        hard, soft = scan_conflicts(root, spec, text, approvals_dir)
+        unavailable = unavailable_conflicts(soft) if opts["strict"] else []
+        if unavailable:
+            blocked = True
+            print(
+                f"spec-approve: refused {spec.stem}: --strict: "
+                f"{describe_conflict(unavailable[0])}",
+                file=sys.stderr,
+            )
         if hard:
             blocked = True
             report_hard_conflicts(spec, hard)
@@ -701,12 +1167,15 @@ def run_bulk(root: Path, opts: dict, approvals_dir: Path) -> int:
                 )
     if blocked:
         print(
-            "spec-approve: aborted: approval conflicts in the batch; nothing was approved",
+            "spec-approve: aborted: the approval pre-scan failed (conflict or "
+            "unavailable check); nothing was approved",
             file=sys.stderr,
         )
         return 2
 
     approved = 0
+    restamped = 0
+    recorded = 0
     refused = 0
     for spec in batch:
         try:
@@ -715,6 +1184,8 @@ def run_bulk(root: Path, opts: dict, approvals_dir: Path) -> int:
                 spec,
                 restamp=opts["restamp"],
                 strict=opts["strict"],
+                record_missing=opts["record_missing"],
+                bulk=True,
                 approvals_dir=approvals_dir,
             )
         except Fatal as exc:
@@ -727,24 +1198,37 @@ def run_bulk(root: Path, opts: dict, approvals_dir: Path) -> int:
         elif outcome.kind == "refused":
             print(f"refused {spec.stem}: {outcome.message}", file=sys.stderr)
             refused += 1
+        elif outcome.kind == "needs-record":
+            # The selection phase already skips these; keep the counter honest.
+            print(f"skipped {spec.stem} ({outcome.message})", file=sys.stderr)
+            needs_record += 1
         elif outcome.kind == "unchanged":
             assert outcome.digest is not None
             print(f"unchanged {spec.stem} (sha256 {outcome.digest[:12]})")
             unchanged += 1
+        elif outcome.kind == "recorded":
+            assert outcome.digest is not None
+            print(f"recorded {spec.stem} (sha256 {outcome.digest[:12]}; spec unchanged)")
+            recorded += 1
+        elif outcome.kind == "restamped":
+            assert outcome.digest is not None
+            print(f"restamped {spec.stem} (sha256 {outcome.digest[:12]})")
+            restamped += 1
         else:
             assert outcome.digest is not None
             print(f"approved {spec.stem} (sha256 {outcome.digest[:12]})")
             approved += 1
 
     print(
-        f"summary: approved {approved}, skipped {unchanged} (unchanged), "
-        f"skipped {skipped_done} (DONE), refused {refused}"
+        f"summary: approved {approved}, restamped {restamped}, recorded {recorded}, "
+        f"skipped {unchanged} (unchanged), skipped {skipped_done} (DONE), "
+        f"skipped {needs_record} (needs record), refused {refused}"
     )
-    if refused == 0:
-        return 0
-    if approved + unchanged == 0:
+    if refused and approved + restamped + recorded + unchanged == 0:
         return 2
-    return 3
+    if refused or needs_record:
+        return 3
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -761,6 +1245,7 @@ def parse_args(args: list[str]) -> dict:
         "list": False,
         "include_done": False,
         "restamp": False,
+        "record_missing": False,
         "strict": False,
         "approvals_dir": None,
     }
@@ -779,6 +1264,8 @@ def parse_args(args: list[str]) -> dict:
             opts["include_done"] = True
         elif arg == "--restamp":
             opts["restamp"] = True
+        elif arg == "--record-missing":
+            opts["record_missing"] = True
         elif arg == "--strict":
             opts["strict"] = True
         elif arg == "--approvals-dir":

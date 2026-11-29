@@ -10,22 +10,34 @@ wasteful *before* a human approves the contracts.  Two severities:
 
     ERROR   -- DONE-impossibility or mandate-impossibility: the contract cannot
                be executed or its evidence can never be produced (missing/
-               malformed ``dod``, duplicate ``dod.id`` within or across
-               contracts, a broken ``scope`` fence, a non-contract in the
-               selected set), or an approval conflict that would make the
-               mandate unusable (a ``deny``-shadow against a valid approval in
-               either direction, a DoD id already backed by another spec's
-               evidence);
+               malformed ``dod``, an unsafe ``dod.id``, duplicate ``dod.id``
+               within or across contracts, a broken ``scope`` fence, a
+               non-contract in the selected set), or an approval conflict that
+               would make the mandate unusable (a ``deny``-shadow against a
+               valid approval in either direction, a DoD id already backed by
+               another spec's evidence);
     WARNING -- write-impossibility or waste: no/empty ``scope`` mandate (the
                gate stays closed, GOV-1), overlapping write zones (W1, or
                ``allow``/``allow`` with a valid approval), heavy commands
                duplicated across contracts (W2), non-canonical command forms
-               (W3), an invalid ``ARCH.md`` ``kit-policy`` (safe defaults apply).
+               (W3), an invalid ``ARCH.md`` ``kit-policy`` (safe defaults
+               apply), a possible static-prefix ``deny``/``allow`` shadow on a
+               path that is not tracked yet (``pattern-shadow``; a heuristic,
+               not proof), an unavailable tracked-file check
+               (``conflict-check-unavailable``: no git index), and an existing
+               ``.slim/drafts`` zone that git does not ignore
+               (``preflight-drafts-ignore``: an uncommitted draft would make
+               ``tree_dirty`` true and block ``DONE``; no git, no warning).
 
 Conflicts are compared only with *valid approvals* (active contracts whose
 recorded sha256 matches the current bytes); drafts and stale records never
 participate.  ``--approvals-dir`` selects the store for tests and mirrors the
-env fallback ``OPENCODE_APPROVALS_DIR``.
+env fallback ``OPENCODE_APPROVALS_DIR``; both go through the one resolver
+``spec_scope.approvals_dir_from``.
+
+The ``dod`` block is parsed by the central strict helper
+``spec_scope.dod_checks_strict`` (the same rule ``dod-run``/``spec-approve``
+apply), so an unsafe id is one defect reported once, never two id validators.
 
 The tool is strictly READ-ONLY: nothing is written to disk and no ``dod``
 command is ever executed.  Findings go to stdout; facts travel via ``--json``
@@ -46,6 +58,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -55,17 +68,33 @@ import spec_scope  # noqa: E402  (shared governance semantics)
 
 SPEC_REL = spec_scope.SPEC_REL
 
+#: The non-authoritative agent scratch zone (spec §3.7).  ``spec-new`` adds it
+#: to ``.gitignore``; an unignored draft is untracked and makes ``tree_dirty``
+#: true, so a clean run would never reach DONE.
+DRAFTS_REL = Path(".slim") / "drafts"
+
+#: Probe path for ``git check-ignore``: a *file* inside the drafts zone.  The
+#: directory path itself is unreliable -- ``git check-ignore .slim/drafts``
+#: returns 1 when the directory does not exist yet (a trailing-slash pattern
+#: only matches an existing directory) and never matches a ``.slim/drafts/*``
+#: file pattern.  A file path answers the question that matters ("would a new
+#: draft file be ignored?") for both pattern forms.  ``--no-index`` keeps the
+#: answer purely pattern-based (a tracked path is not "ignored" by git).
+DRAFTS_PROBE = DRAFTS_REL / ".spec-preflight-probe"
+
 USAGE = """Usage:
     spec-preflight [<path-inside-project>] [--spec <slug|path>] [--json]
                    [--quiet] [--all-owners] [--approvals-dir PATH] [--help]
 
 Pre-approval consistency lint: ERRORs are DONE/mandate-impossibility (broken or
-missing dod, duplicate dod ids, broken scope form, a deny-shadow against a valid
-approval, a dod id owned by another spec's evidence), WARNINGs are
-write-impossibility or waste (no scope mandate, overlapping owners, allow/allow
-overlap with a valid approval, duplicated heavy commands, non-canonical command
-forms, an invalid ARCH.md kit-policy). Read-only: nothing is written, nothing
-is run.
+missing dod, an unsafe dod id, duplicate dod ids, broken scope form, a
+deny-shadow against a valid approval, a dod id owned by another spec's
+evidence), WARNINGs are write-impossibility or waste (no scope mandate,
+overlapping owners, allow/allow overlap with a valid approval, duplicated heavy
+commands, non-canonical command forms, an invalid ARCH.md kit-policy, a
+possible static-prefix deny/allow shadow on an untracked path, an unavailable
+tracked-file check without git, an existing .slim/drafts zone git does not
+ignore). Read-only: nothing is written, nothing is run.
 
   <path-inside-project>  project root or any path inside it (default: cwd)
   --spec <slug|path>     lint exactly one contract
@@ -79,8 +108,9 @@ is run.
 
 Check ids: preflight-status, preflight-scope, preflight-dod,
 preflight-dod-duplicate, preflight-canon, preflight-owner,
-preflight-heavy-duplicate, preflight-deny-shadow, preflight-shared-writer,
-preflight-dod-history, preflight-policy.
+preflight-heavy-duplicate, preflight-deny-shadow, preflight-pattern-shadow,
+preflight-conflict-check, preflight-shared-writer, preflight-dod-history,
+preflight-policy, preflight-drafts-ignore.
 """
 
 # Runner wrappers that canon_command cannot reconcile with the bare command:
@@ -112,6 +142,23 @@ def conflict_message(candidate: str, conflict: spec_scope.Conflict) -> str:
             "declares the same dod id, and bin/dod-run stores evidence flat in "
             "verify/<id>.json, so it would overwrite another contract's proof and could "
             "never reach DONE — pick a unique dod id"
+        )
+    if conflict.kind == "invalid-check":
+        return (
+            f"{conflict.detail}; bin/dod-run and bin/spec-status refuse it, so fix the "
+            "id before approval (a plain file name: ASCII letters, digits, '.', '_', "
+            "'-'; must start alphanumeric)"
+        )
+    if conflict.kind == "pattern-shadow":
+        return (
+            f"possible static-prefix shadow (heuristic, not proof): {conflict.detail}; "
+            f"{candidate} vs {conflict.spec} — confirm by hand before approving, a "
+            "tracked file may still make this a hard deny-shadow"
+        )
+    if conflict.kind == "conflict-check-unavailable":
+        return (
+            f"{conflict.detail}; run the preflight inside a git checkout with a "
+            "non-empty index, or compare the deny/allow zones by hand"
         )
     if conflict.kind == "shared-writer":
         return (
@@ -206,40 +253,78 @@ def dod_pairs(text: str) -> list[tuple[str, str]]:
     return pairs
 
 
-def dod_shape_errors(body: str) -> list[str]:
-    """Form defects of a ``dod`` body, verbatim against ``dod-run``'s parser.
+#: Prefix of the strict parser's duplicate-id message: a duplicate belongs to
+#: E4 (``preflight-dod-duplicate``), which reports the counts and the
+#: cross-contract collision, so E3 must not repeat the same defect.
+_DOD_DUPLICATE_PREFIX = "duplicate 'dod' check id:"
 
-    The id rule is exactly ``config/bin/dod-run:248``: ``/``, ``\\``, exactly
-    ``.``, exactly ``..`` and the empty string are forbidden; a dot *inside* an
-    id (``a.b``) is legal.  Duplicate ids belong to E4, not here.
+
+def dod_shape_errors(text: str) -> list[str]:
+    """Form defects of the ``dod`` fence, from the central strict parser.
+
+    ``spec_scope.dod_checks_strict`` is the one implementation of the ``dod``
+    shape and the DoD-id safety rule (spec §3.5); this wrapper only splits its
+    findings by owner: a duplicate id belongs to E4
+    (``preflight-dod-duplicate``) and is filtered out here, an empty ``checks``
+    array is this tool's own DONE-impossibility policy, and everything else
+    (missing fence, broken JSON, bad entry, unsafe id) is ``preflight-dod``.
     """
+    parsed = spec_scope.dod_checks_strict(text)
+    if not parsed.present:
+        return [
+            "spec has no machine-readable 'dod' fenced block; "
+            "bin/dod-run cannot record evidence and DONE is unreachable"
+        ]
+    shape = [
+        message
+        for message in parsed.errors
+        if not message.startswith(_DOD_DUPLICATE_PREFIX)
+    ]
+    if not parsed.errors and not parsed.checks:
+        shape.append("'dod' block declares no checks")
+    return shape
+
+
+def drafts_ignore_warning(root: Path) -> str | None:
+    """Why an existing ``.slim/drafts`` zone is not git-ignored, or ``None``.
+
+    Read-only: one ``git check-ignore --no-index -q`` call on
+    :data:`DRAFTS_PROBE`, nothing is written.  Returns ``None`` when the zone
+    does not exist (nothing to ignore yet), when git confirms the probe is
+    ignored (rc 0), or when the question cannot be answered (rc not in {0, 1}:
+    not a repository, git missing, timeout) -- an unverifiable claim is never
+    reported as a defect.  This is the WARNING half of spec §3.7; the other
+    half (``tree_dirty`` excludes ``.slim/drafts``) lives in ``spec_scope``.
+    """
+    if not (root / DRAFTS_REL).exists():
+        return None
     try:
-        data = json.loads(body)
-    except json.JSONDecodeError as exc:
-        return [f"invalid 'dod' block JSON: {exc}"]
-    if not isinstance(data, dict) or not isinstance(data.get("checks"), list):
-        return ["'dod' block must be an object with a 'checks' array"]
-    checks = data["checks"]
-    if not checks:
-        return ["'dod' block declares no checks"]
-    messages: list[str] = []
-    for entry in checks:
-        if not isinstance(entry, dict):
-            messages.append(f"'dod' check entry is not an object: {entry!r}")
-            continue
-        check_id = entry.get("id")
-        cmd = entry.get("cmd")
-        if not isinstance(check_id, str) or not check_id:
-            messages.append("each 'dod' check needs a non-empty string 'id'")
-            continue
-        if not isinstance(cmd, str):
-            messages.append(f"'dod' check {check_id!r} needs a string 'cmd'")
-        if "/" in check_id or "\\" in check_id or check_id in (".", ".."):
-            messages.append(
-                f"unsafe check id: {check_id!r} (must be a plain file name: no '/', "
-                f"'\\\\', '.', '..')"
-            )
-    return messages
+        proc = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(root),
+                "check-ignore",
+                "-q",
+                "--no-index",
+                DRAFTS_PROBE.as_posix(),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None  # git unavailable: cannot verify, do not guess
+    if proc.returncode == 0:
+        return None
+    if proc.returncode != 1:
+        return None  # fatal (not a repository, bad pathspec): cannot verify
+    return (
+        f"{DRAFTS_REL.as_posix()}/ exists but no git ignore rule matches a new file "
+        "there (`git check-ignore` found none): a draft stays untracked, making the "
+        "tree dirty and DONE unreachable — add `.slim/drafts/` to .gitignore "
+        "(bin/spec-new writes it; WARNING only, existing projects are not broken)"
+    )
 
 
 def check_contracts(
@@ -268,9 +353,25 @@ def check_contracts(
             }
         )
 
+    # (W5) the drafts zone must be gitignored (spec §3.7): an existing but
+    # unignored ``.slim/drafts`` makes any draft untracked, so the tree is dirty
+    # and DONE unreachable.  Project-level: emitted once per report, never per
+    # contract.  WARNING, not ERROR -- existing projects must keep working.
+    drafts_message = drafts_ignore_warning(root)
+    if drafts_message is not None:
+        warnings.append(
+            {
+                "file": DRAFTS_REL.as_posix(),
+                "check": "preflight-drafts-ignore",
+                "message": drafts_message,
+            }
+        )
+
     texts: dict[Path, str] = {}
     scopes: dict[Path, spec_scope.Scope | None] = {}
     rels: dict[Path, str] = {}
+    unsafe_ids: dict[Path, set[str]] = {}
+    unavailable_reported = False
 
     for spec in contracts:
         rel = spec_rel(root, spec)
@@ -328,20 +429,17 @@ def check_contracts(
         if spec not in scopes:
             scopes[spec] = None
 
-        # (E3) the dod block: strict shape, empty checks forbidden.
-        body = spec_scope.parse_fences(text).get("dod")
-        if body is None:
-            errors.append(
-                {
-                    "file": rel,
-                    "check": "preflight-dod",
-                    "message": "spec has no machine-readable 'dod' fenced block; "
-                    "bin/dod-run cannot record evidence and DONE is unreachable",
-                }
-            )
-        else:
-            for message in dod_shape_errors(body):
-                errors.append({"file": rel, "check": "preflight-dod", "message": message})
+        # (E3) the dod block: the central strict parser (shape + DoD-id safety,
+        # spec §3.5).  Duplicate ids are E4's finding, filtered out of this one.
+        for message in dod_shape_errors(text):
+            errors.append({"file": rel, "check": "preflight-dod", "message": message})
+        # Unsafe ids E3 just reported from the same shared rule; the
+        # `invalid-check` copy of approval_conflicts is deduplicated against it.
+        unsafe_ids[spec] = {
+            check_id
+            for check_id in spec_scope.dod_check_ids(text)
+            if spec_scope.dod_id_problem(check_id) is not None
+        }
 
         # (W3) non-canonical runner wrappers that canon_command will not reconcile.
         for _cid, cmd in dod_pairs(text):
@@ -384,6 +482,41 @@ def check_contracts(
                     {
                         "file": conflict.path,
                         "check": "preflight-deny-shadow",
+                        "message": conflict_message(spec.stem, conflict),
+                    }
+                )
+            elif conflict.kind == "invalid-check":
+                # Self-defect of the candidate, emitted by approval_conflicts
+                # from the same dod_checks rule E3 applies.  E3 already reported
+                # every unsafe id of this spec, so the copy is dropped; with no
+                # E3 report (should not happen) it stays a hard ERROR here.
+                if unsafe_ids.get(spec):
+                    continue
+                errors.append(
+                    {
+                        "file": conflict.path or rels[spec],
+                        "check": "preflight-dod",
+                        "message": conflict_message(spec.stem, conflict),
+                    }
+                )
+            elif conflict.kind == "pattern-shadow":
+                warnings.append(
+                    {
+                        "file": conflict.path or rels[spec],
+                        "check": "preflight-pattern-shadow",
+                        "message": conflict_message(spec.stem, conflict),
+                    }
+                )
+            elif conflict.kind == "conflict-check-unavailable":
+                # Project-wide: the tracked-file comparison ran against an empty
+                # set.  One warning per report is enough.
+                if unavailable_reported:
+                    continue
+                unavailable_reported = True
+                warnings.append(
+                    {
+                        "file": ".",
+                        "check": "preflight-conflict-check",
                         "message": conflict_message(spec.stem, conflict),
                     }
                 )

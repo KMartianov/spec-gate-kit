@@ -3,7 +3,7 @@
 
 Usage:
     dod-run [--spec <slug|path>] [--root <path>] [--only <id>]... [--timeout <sec>]
-            [--list] [--json] [--help]
+            [--list] [--json] [--approvals-dir <path>] [--help]
 
 Reads the ``dod`` fenced code block from the spec (a block whose info string is
 exactly ``dod``), parses its body as JSON shaped ``{"checks": [{"id", "cmd"},
@@ -17,6 +17,19 @@ is ``--spec`` when given (a path, or the slug of an active contract), otherwise
 the single active *contract* in ``<root>/.slim/spec/``; indexes
 (``roadmap``/``index`` tokens), ``undeclared`` files and ``archive/**`` have no
 ``dod`` circuit, so selecting one is an error and no evidence is written.
+
+An *active valid* approval is required before anything runs
+(``spec_scope.find_valid_approval``: a record whose ``spec_sha256`` matches the
+current spec bytes).  Without one the tool refuses with
+``dod-run: error: no valid approval`` and exit 2 -- nothing is executed and no
+evidence is written.  This applies to every mode, ``--list``/``--json``
+included: ``dod-run`` is the execution door of an approved contract, so a draft,
+an edited-after-approval spec and an archived contract are never a legal way to
+run their ``cmd`` strings.  The store is ``--approvals-dir``, else
+``$OPENCODE_APPROVALS_DIR``, else the host-local default -- the single resolver
+``spec_scope.approvals_dir_from``; ``wave-run`` inherits the gate because it
+delegates execution to ``dod-run``.
+
 ``--only`` may be repeated to select individual checks (default: every check).
 ``--list`` prints ``id<TAB>cmd`` and exits without running anything. The default
 timeout is 900 seconds; a timed-out command is recorded with ``exit_code: 124``
@@ -37,11 +50,12 @@ records written by older versions (legacy absolute ``spec``, dual-accept).
 commits); ``tree_dirty`` is true when changes exist outside ``.slim/spec`` and
 ``verify``; ``scope_sha256`` digests the tracked files covered by the spec's
 ``scope`` fence. ``tail`` holds the last 2000 combined stdout+stderr characters.
-Exit status is 0 iff every selected check exited 0, else 1. Evidence is written
-atomically (same-directory temp + ``os.replace``) and read back; a file that
-cannot be written or does not round-trip -- a foreign or unparseable existing
-``verify/<id>.json``, or a readback mismatch -- exits 3 and leaves the existing
-file untouched.
+Exit status is 0 iff every selected check exited 0, else 1; 2 when no valid
+approval backs the spec (nothing ran, nothing was written).
+Evidence is written atomically (same-directory temp + ``os.replace``) and read
+back; a file that cannot be written or does not round-trip -- a foreign or
+unparseable existing ``verify/<id>.json``, or a readback mismatch -- exits 3 and
+leaves the existing file untouched.
 
 SAFETY: before running anything, a command whose text (case-insensitively)
 matches a destructive pattern is refused with a clear error and no artifact is
@@ -75,6 +89,11 @@ TAIL_LIMIT = 2000
 #: confused with a check failure (exit 1) or with a recorded timeout (124).
 EXIT_WRITE_REFUSED = 3
 
+#: Distinct exit code for a spec with no valid approval (spec §3.6): nothing is
+#: executed and no evidence is written, so it can never be read as a check
+#: failure (1) or as a refused evidence write (3).
+EXIT_NO_APPROVAL = 2
+
 # Case-insensitive destructive-command denylist (documented in the docstring).
 DENYLIST = (
     "sudo",
@@ -90,12 +109,15 @@ DENYLIST = (
 
 USAGE = """Usage:
     dod-run [--spec <slug|path>] [--root <path>] [--only <id>]... [--timeout <sec>]
-            [--list] [--json] [--help]
+            [--list] [--json] [--approvals-dir <path>] [--help]
 
 Run the spec's machine-readable ``dod`` checks and write
 ``<root>/verify/<id>.json`` evidence for each (v2: git_head, tree_dirty,
 scope_sha256 attest the code revision). ``--spec`` takes a path or the slug of
 an active contract; index, undeclared and archive/** files are refused.
+A valid approval for the spec's current bytes is required first: without one the
+tool exits 2 with ``error: no valid approval`` and writes nothing. The store is
+--approvals-dir, else $OPENCODE_APPROVALS_DIR, else the host-local default.
 ``--list`` prints ``id<TAB>cmd`` without running. ``--only`` (repeatable)
 selects individual checks. Default timeout 900s; a timeout records
 ``exit_code`` 124 and ``"timeout": true``. Exit 0 iff every selected check
@@ -226,42 +248,49 @@ def resolve_root_and_spec(
     return root, spec
 
 
-def extract_dod_block(text: str) -> str | None:
-    """Body of the first fenced block whose info string is exactly ``dod``."""
-    return spec_scope.parse_fences(text).get("dod")
+def require_approval(root: Path, spec: Path, approvals_dir: Path) -> None:
+    """Refuse to operate unless a valid approval of the current bytes exists.
+
+    ``spec_scope.find_valid_approval`` is the shared identity check (spec §3.6):
+    the spec must be an active contract and some record's ``spec_sha256`` must
+    match the current bytes.  A draft never has one, and editing an approved
+    spec invalidates it; both are refused with ``EXIT_NO_APPROVAL`` before any
+    command runs, so ``dod-run`` stops being a legal way to execute an
+    unapproved ``cmd``.
+    """
+    _record_file, record = spec_scope.find_valid_approval(root, spec, approvals_dir)
+    if record is not None:
+        return
+    die(
+        f"no valid approval for {spec_scope.spec_rel(root, spec)} "
+        f"(approval store: {approvals_dir}); a draft, an edited-approved spec or an "
+        f"archived contract has no dod circuit -- approve it with spec-approve "
+        f"(human-only) and re-run; nothing was executed and no evidence was written",
+        EXIT_NO_APPROVAL,
+    )
 
 
 def parse_dod_checks(text: str) -> list[dict]:
-    body = extract_dod_block(text)
-    if body is None:
+    """Strict ``dod`` parse via the central helper (spec §3.5).
+
+    ``spec_scope.dod_checks_strict`` is the single implementation shared with
+    ``spec-status``/``spec-approve``/``spec-preflight``: it reports a missing
+    fence, broken JSON, a non-object body, a missing/non-list ``checks``, a
+    non-object entry, a non-string/empty ``id``, a non-string ``cmd``, an unsafe
+    id and a duplicate id.  Nothing here may build an evidence path from an id
+    the helper rejected.
+    """
+    parsed = spec_scope.dod_checks_strict(text)
+    if not parsed.present:
+        # Keep the historical wording: this is the contract's own missing
+        # fence, not evidence that the id rule or the JSON shape is broken.
         die(
             "spec has no machine-readable 'dod' block (a fenced code block with the "
             "info string 'dod'); nothing to run"
         )
-    try:
-        data = json.loads(body)
-    except json.JSONDecodeError as exc:
-        die(f"invalid 'dod' block JSON: {exc}")
-    if not isinstance(data, dict) or not isinstance(data.get("checks"), list):
-        die("'dod' block must be an object with a 'checks' array")
-    checks: list[dict] = []
-    seen: set[str] = set()
-    for entry in data["checks"]:
-        if not isinstance(entry, dict):
-            die(f"'dod' check entry is not an object: {entry!r}")
-        check_id = entry.get("id")
-        cmd = entry.get("cmd")
-        if not isinstance(check_id, str) or not check_id:
-            die("each 'dod' check needs a non-empty string 'id'")
-        if not isinstance(cmd, str):
-            die(f"'dod' check {check_id!r} needs a string 'cmd'")
-        if check_id in seen:
-            die(f"duplicate 'dod' check id: {check_id!r}")
-        if "/" in check_id or "\\" in check_id or check_id in (".", ".."):
-            die(f"unsafe check id (must be a plain file name): {check_id!r}")
-        seen.add(check_id)
-        checks.append({"id": check_id, "cmd": cmd})
-    return checks
+    if parsed.errors:
+        die("; ".join(parsed.errors))
+    return [{"id": check_id, "cmd": cmd} for check_id, cmd in parsed.checks]
 
 
 def destructive_match(cmd: str) -> str | None:
@@ -421,8 +450,13 @@ def run_check(root: Path, spec: Path, digest: str, check: dict, timeout: int, at
     if timed_out:
         record["timeout"] = True
 
-    out_dir = root / VERIFY_REL
-    out_file = out_dir / f"{check['id']}.json"
+    out_file = spec_scope.evidence_path(root, check["id"])
+    if out_file is None:  # unreachable: parse_dod_checks already validated the id
+        die(
+            f"unsafe check id (must be a plain file name): {check['id']!r}; "
+            f"no evidence was written"
+        )
+    out_dir = out_file.parent
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -437,7 +471,7 @@ def run_check(root: Path, spec: Path, digest: str, check: dict, timeout: int, at
         die(f"cannot write evidence {out_file}: {exc}", EXIT_WRITE_REFUSED)
     verify_readback(out_file, record)
 
-    record["_evidence"] = (VERIFY_REL / f"{check['id']}.json").as_posix()
+    record["_evidence"] = out_file.relative_to(root).as_posix()
     return record
 
 
@@ -449,6 +483,7 @@ def main(argv: list[str]) -> int:
 
     spec_arg: str | None = None
     root_arg: str | None = None
+    approvals_arg: str | None = None
     only: list[str] = []
     list_only = False
     as_json = False
@@ -467,6 +502,15 @@ def main(argv: list[str]) -> int:
             if index >= len(args):
                 die("--root requires a value")
             root_arg = args[index]
+        elif arg == "--approvals-dir":
+            index += 1
+            if index >= len(args):
+                die("--approvals-dir requires a value")
+            approvals_arg = args[index]
+        elif arg.startswith("--approvals-dir="):
+            approvals_arg = arg.split("=", 1)[1]
+            if not approvals_arg:
+                die("--approvals-dir requires a value")
         elif arg == "--only":
             index += 1
             if index >= len(args):
@@ -494,6 +538,13 @@ def main(argv: list[str]) -> int:
         index += 1
 
     root, spec = resolve_root_and_spec(root_arg, spec_arg)
+    approvals_dir = spec_scope.approvals_dir_from(approvals_arg)
+
+    # (spec §3.6) The execution door is closed until a human approval of these
+    # exact bytes exists: no check is parsed for execution, nothing runs and no
+    # evidence is written.  `--list` is gated too -- see the module docstring.
+    require_approval(root, spec, approvals_dir)
+
     try:
         spec_bytes = spec.read_bytes()
     except OSError as exc:

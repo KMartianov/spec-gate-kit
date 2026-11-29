@@ -1,13 +1,19 @@
-"""Tests for bin/dod-run: atomic evidence writes, readback and the foreign guard.
+"""Tests for bin/dod-run: the approval gate, strict dod parsing and evidence.
 
 Every test drives the CLI as a subprocess (``sys.executable`` + the ``dod-run``
 path) against a throwaway git repository under pytest's ``tmp_path``; the real
-project's ``verify/`` is never touched and nothing under ``/tmp/opencode`` is
-used.  The fixture checks are instant (``cmd: "true"``).  Stdlib + pytest only.
+project's ``verify/`` and the live ``~/.local/share/opencode`` store are never
+touched (each invocation passes ``--approvals-dir <tmp>/approvals``, a
+hand-crafted throwaway store).  The ``project`` fixture is an **approved**
+contract: the status line is flipped and a matching record over the post-flip
+bytes is written by hand.  Gate-negative tests either skip the record (draft),
+edit the spec after recording it (stale) or move it into ``archive/**``.  The
+fixture checks are instant (``cmd: "true"``).  Stdlib + pytest only.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -16,12 +22,17 @@ from pathlib import Path
 
 import pytest
 
+sys.dont_write_bytecode = True
+
 BIN = Path(__file__).resolve().parents[1]
 CLI = BIN / "dod-run"
+sys.path.insert(0, str(BIN))
+import spec_scope  # noqa: E402  (shared approval-store semantics)
 
 CHECK_ID = "smoke"
 SCOPE_OK = '{"allow": ["src/**"], "deny": []}'
 DOD_OK = '{"checks": [{"id": "smoke", "cmd": "true"}]}'
+STAMP = "2026-01-01T00:00:00+00:00"
 EVIDENCE_KEYS = {
     "check",
     "cmd",
@@ -52,37 +63,26 @@ def git(project: Path, *args: str) -> None:
     )
 
 
-def make_spec(project: Path, name: str) -> Path:
+def make_spec(
+    project: Path,
+    name: str,
+    *,
+    dod_body: str | None = DOD_OK,
+) -> Path:
     spec_dir = project / ".slim" / "spec"
     spec_dir.mkdir(parents=True, exist_ok=True)
     spec = spec_dir / f"{name}.md"
-    spec.write_text(
-        "\n".join(
-            [
-                f"# {name}",
-                "",
-                "- **Статус спецификации:** `draft`",
-                "",
-                "```scope",
-                SCOPE_OK,
-                "```",
-                "",
-                "```dod",
-                DOD_OK,
-                "```",
-                "",
-            ]
-        ),
-        encoding="utf-8",
-    )
+    lines = [f"# {name}", "", "- **Статус спецификации:** `draft`", "", "```scope", SCOPE_OK, "```", ""]
+    if dod_body is not None:
+        lines += ["```dod", dod_body, "```", ""]
+    spec.write_text("\n".join(lines), encoding="utf-8")
     return spec
 
 
-@pytest.fixture
-def project(tmp_path: Path) -> Path:
-    """A temp git repository with a real HEAD and one active contract."""
+def make_project(tmp_path: Path, *, dod_body: str | None = DOD_OK) -> Path:
+    """A temp git repository with a real HEAD and one draft contract."""
     root = tmp_path / "proj"
-    make_spec(root, "alpha")
+    make_spec(root, "alpha", dod_body=dod_body)
     git(root, "init")
     git(root, "add", "-A")
     git(
@@ -100,11 +100,60 @@ def project(tmp_path: Path) -> Path:
     return root
 
 
-def run_dod(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def approvals_dir(root: Path) -> Path:
+    """The throwaway approval store next to the fixture project."""
+    return root.parent / "approvals"
+
+
+def write_record(root: Path, spec: Path) -> Path:
+    """A hand-crafted valid approval record for the spec's current bytes."""
+    digest = hashlib.sha256(spec.read_bytes()).hexdigest()
+    record_dir = approvals_dir(root) / spec_scope.root_hash(root.resolve())
+    record_dir.mkdir(parents=True, exist_ok=True)
+    record = {
+        "root": str(root.resolve()),
+        "spec": spec.relative_to(root.resolve()).as_posix(),
+        "spec_sha256": digest,
+        "task": spec.stem,
+        "approved_by": "human",
+        "approved_at": STAMP,
+    }
+    path = record_dir / f"{spec.stem}.json"
+    path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def approve(root: Path, spec: Path) -> Path:
+    """Flip the status to ``approved`` + stamp, then record the new bytes."""
+    text = spec.read_text(encoding="utf-8")
+    text = text.replace("`draft`", "`approved`", 1)
+    text = text.replace("\n\n```scope", f"\n- **Утверждено:** {STAMP} (human)\n\n```scope", 1)
+    spec.write_text(text, encoding="utf-8")
+    return write_record(root, spec)
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    """A temp git repository with one **approved** contract."""
+    root = make_project(tmp_path)
+    approve(root, root / ".slim" / "spec" / "alpha.md")
+    return root
+
+
+def run_dod(
+    root: Path,
+    *args: str,
+    use_flag: bool = True,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    command = [sys.executable, str(CLI), "--root", str(root)]
+    if use_flag:
+        command.extend(["--approvals-dir", str(approvals_dir(root))])
     return subprocess.run(
-        [sys.executable, str(CLI), "--root", str(root), *args],
+        command + list(args),
         capture_output=True,
         text=True,
+        env=env,
     )
 
 
@@ -114,6 +163,135 @@ def evidence_file(root: Path, check_id: str = CHECK_ID) -> Path:
 
 def temp_leftovers(directory: Path) -> list[str]:
     return sorted(p.name for p in directory.iterdir() if ".tmp-" in p.name)
+
+
+# ---------------------------------------------------------------------------
+# Approval gate (spec §3.6): draft / stale / archived are refused
+# ---------------------------------------------------------------------------
+
+
+def test_draft_spec_without_approval_is_refused(tmp_path: Path) -> None:
+    root = make_project(tmp_path)  # alpha stays draft, no record
+
+    result = run_dod(root, "--spec", "alpha")
+
+    assert result.returncode == 2, result.stderr
+    assert "no valid approval" in result.stderr
+    assert ".slim/spec/alpha.md" in result.stderr
+    assert not (root / "verify").exists()
+
+
+def test_approved_spec_runs(project: Path) -> None:
+    result = run_dod(project, "--spec", "alpha")
+
+    assert result.returncode == 0, result.stderr
+    assert evidence_file(project).is_file()
+
+
+def test_stale_approval_after_edit_is_refused(tmp_path: Path) -> None:
+    root = make_project(tmp_path)
+    spec = root / ".slim" / "spec" / "alpha.md"
+    approve(root, spec)
+    spec.write_text(
+        spec.read_text(encoding="utf-8") + "\n<!-- edited after approval -->\n",
+        encoding="utf-8",
+    )
+
+    result = run_dod(root, "--spec", "alpha")
+
+    assert result.returncode == 2, result.stderr
+    assert "no valid approval" in result.stderr
+    assert not (root / "verify").exists()
+
+
+def test_archived_spec_is_refused(tmp_path: Path) -> None:
+    root = make_project(tmp_path)
+    spec = root / ".slim" / "spec" / "alpha.md"
+    approve(root, spec)  # the record stays valid; archive location wins
+    archive = root / ".slim" / "spec" / "archive"
+    archive.mkdir()
+    spec.rename(archive / "alpha.md")
+
+    result = run_dod(root, "--spec", "alpha")
+
+    assert result.returncode == 1, result.stderr
+    assert "inactive spec" in result.stderr
+    assert not (root / "verify").exists()
+
+
+def test_wave_run_style_invocation_is_refused_without_approval(tmp_path: Path) -> None:
+    """``wave-run`` delegates execution to ``dod-run --only``; the gate holds."""
+    root = make_project(tmp_path)
+    env = {**os.environ, "OPENCODE_APPROVALS_DIR": str(approvals_dir(root))}
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(CLI),
+            "--spec",
+            str(root / ".slim" / "spec" / "alpha.md"),
+            "--only",
+            "smoke",
+            "--timeout",
+            "30",
+        ],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 2, result.stderr
+    assert "no valid approval" in result.stderr
+    assert not (root / "verify").exists()
+
+
+def test_env_approvals_dir_fallback(tmp_path: Path) -> None:
+    root = make_project(tmp_path)
+    approve(root, root / ".slim" / "spec" / "alpha.md")
+    env = {**os.environ, "OPENCODE_APPROVALS_DIR": str(approvals_dir(root))}
+
+    result = run_dod(root, "--spec", "alpha", use_flag=False, env=env)
+
+    assert result.returncode == 0, result.stderr
+    assert evidence_file(root).is_file()
+
+
+def test_approvals_dir_flag_beats_env(tmp_path: Path) -> None:
+    root = make_project(tmp_path)
+    approve(root, root / ".slim" / "spec" / "alpha.md")
+    empty_store = tmp_path / "empty-approvals"
+    env = {**os.environ, "OPENCODE_APPROVALS_DIR": str(empty_store)}
+
+    result = run_dod(root, "--spec", "alpha", env=env)
+
+    assert result.returncode == 0, result.stderr
+    assert not empty_store.exists()
+
+
+def test_list_is_gated_and_prints_for_approved(tmp_path: Path) -> None:
+    root = make_project(tmp_path)
+
+    refused = run_dod(root, "--spec", "alpha", "--list")
+    assert refused.returncode == 2, refused.stderr
+    assert "no valid approval" in refused.stderr
+    assert refused.stdout == ""
+
+    approve(root, root / ".slim" / "spec" / "alpha.md")
+    listed = run_dod(root, "--spec", "alpha", "--list")
+    assert listed.returncode == 0, listed.stderr
+    assert listed.stdout == "smoke\ttrue\n"
+    assert not (root / "verify").exists()
+
+
+def test_help_mentions_the_approval_gate(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [sys.executable, str(CLI), "--help"], capture_output=True, text=True
+    )
+
+    assert result.returncode == 0
+    assert "--approvals-dir" in result.stdout
+    assert "no valid approval" in result.stdout
 
 
 # ---------------------------------------------------------------------------
@@ -181,6 +359,27 @@ def test_same_spec_rerun_with_unchanged_digest(project: Path) -> None:
     assert temp_leftovers(project / "verify") == []
 
 
+def test_json_payload_keeps_shape(project: Path) -> None:
+    result = run_dod(project, "--spec", "alpha", "--json")
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert set(payload) == {"spec", "spec_sha256", "worktree", "results"}
+    assert payload["spec"] == ".slim/spec/alpha.md"
+    assert payload["results"] == [
+        {
+            "check": CHECK_ID,
+            "cmd": "true",
+            "exit_code": 0,
+            "duration_s": payload["results"][0]["duration_s"],
+            "evidence": "verify/smoke.json",
+            "timeout": False,
+            "passing": True,
+        }
+    ]
+    assert set(payload["worktree"]) == {"git_head", "tree_dirty", "scope_sha256"}
+
+
 # ---------------------------------------------------------------------------
 # Foreign-record and corrupt-record guard (flat verify/ store)
 # ---------------------------------------------------------------------------
@@ -241,3 +440,94 @@ def test_non_object_record_refused_and_untouched(project: Path) -> None:
     assert out.read_bytes() == before
     assert "not an object" in result.stderr
     assert temp_leftovers(project / "verify") == []
+
+
+# ---------------------------------------------------------------------------
+# Strict dod parsing (spec §3.5): unsafe, duplicate and malformed ids
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("check_id", ["../escape", "a/b", "a\\b", "..", ".", "a b"])
+def test_unsafe_id_is_refused_without_evidence(tmp_path: Path, check_id: str) -> None:
+    body = json.dumps({"checks": [{"id": check_id, "cmd": "true"}]})
+    root = make_project(tmp_path, dod_body=body)
+    approve(root, root / ".slim" / "spec" / "alpha.md")
+
+    result = run_dod(root, "--spec", "alpha")
+
+    assert result.returncode == 1, result.stderr
+    assert "unsafe dod check id" in result.stderr
+    assert "no valid approval" not in result.stderr
+    assert not (root / "verify").exists()
+    assert not (root / "escape.json").exists()
+
+
+def test_empty_id_is_refused(tmp_path: Path) -> None:
+    body = json.dumps({"checks": [{"id": "", "cmd": "true"}]})
+    root = make_project(tmp_path, dod_body=body)
+    approve(root, root / ".slim" / "spec" / "alpha.md")
+
+    result = run_dod(root, "--spec", "alpha")
+
+    assert result.returncode == 1, result.stderr
+    assert "non-empty string 'id'" in result.stderr
+    assert not (root / "verify").exists()
+
+
+def test_duplicate_id_is_refused(tmp_path: Path) -> None:
+    body = json.dumps(
+        {"checks": [{"id": "twice", "cmd": "true"}, {"id": "twice", "cmd": "true"}]}
+    )
+    root = make_project(tmp_path, dod_body=body)
+    approve(root, root / ".slim" / "spec" / "alpha.md")
+
+    result = run_dod(root, "--spec", "alpha")
+
+    assert result.returncode == 1, result.stderr
+    assert "duplicate 'dod' check id" in result.stderr
+    assert not (root / "verify").exists()
+
+
+@pytest.mark.parametrize(
+    ("body", "fragment"),
+    [
+        ("{broken json", "invalid 'dod' block JSON"),
+        ('{"checks": {"x": 1}}', "'checks' array"),
+        ('{"checks": ["not-an-object"]}', "not an object"),
+        ('{"checks": [{"id": 1, "cmd": "true"}]}', "non-empty string 'id'"),
+        ('{"checks": [{"id": "smoke"}]}', "needs a string 'cmd'"),
+        ('{"checks": [{"id": "smoke", "cmd": 3}]}', "needs a string 'cmd'"),
+    ],
+)
+def test_malformed_dod_is_refused(tmp_path: Path, body: str, fragment: str) -> None:
+    root = make_project(tmp_path, dod_body=body)
+    approve(root, root / ".slim" / "spec" / "alpha.md")
+
+    result = run_dod(root, "--spec", "alpha")
+
+    assert result.returncode == 1, result.stderr
+    assert fragment in result.stderr
+    assert not (root / "verify").exists()
+
+
+def test_missing_dod_message_is_unchanged(tmp_path: Path) -> None:
+    root = make_project(tmp_path, dod_body=None)
+    approve(root, root / ".slim" / "spec" / "alpha.md")
+
+    result = run_dod(root, "--spec", "alpha")
+
+    assert result.returncode == 1, result.stderr
+    assert (
+        "spec has no machine-readable 'dod' block (a fenced code block with the "
+        "info string 'dod'); nothing to run" in result.stderr
+    )
+    assert not (root / "verify").exists()
+
+
+def test_only_filters_by_validated_ids(project: Path) -> None:
+    result = run_dod(project, "--spec", "alpha", "--only", "smoke")
+    assert result.returncode == 0, result.stderr
+
+    unknown = run_dod(project, "--spec", "alpha", "--only", "../escape")
+    assert unknown.returncode == 1
+    assert "no such check id" in unknown.stderr

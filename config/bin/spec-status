@@ -24,8 +24,9 @@ Only *contracts* participate: ``*.md`` files directly in ``<root>/.slim/spec``
 ``{roadmap, index}`` set. Files declaring ``roadmap``/``index`` are indexes;
 files with no status line are ``undeclared`` (fail-closed). Neither gives a
 mandate nor a ``dod`` circuit. ``archive/**`` is inactive: an explicit path
-still yields a report (``active: false``), but archive files never appear in
-the default listing and never have an approval.
+still yields a report (``role: "spec"``, ``active: false``, ``state: null``),
+but archive files never appear in the default listing and never have an
+approval.  Slug lookup searches the active directory first, then the archive.
 
 An approval is valid iff a record for the project names the same spec whose
 ``spec_sha256`` equals the sha256 of the current spec bytes AND the spec is
@@ -35,8 +36,16 @@ and is fresh (GOV-4): its ``git_head`` equals the current ``HEAD`` and its
 ``tree_dirty`` is false. Legacy evidence without ``git_head`` is stale by
 definition, so the state falls back to ``VERIFY``.
 
+The state and the check rows are rendered by ``spec_scope.evidence_state`` --
+the one renderer shared with ``contract_state``/``spec-retire`` -- so two
+readers can never disagree (spec §3.8).  The approval store is resolved once:
+``--approvals-dir``, else ``$OPENCODE_APPROVALS_DIR``, else
+``~/.local/share/opencode/approvals``.
+
 Derivation (first matching rule wins):
 
+    index/undeclared/archive                        -> state null (INACTIVE)
+    dod present but malformed/unsafe/duplicate id   -> INVALID (exit 1)
     spec missing                                    -> INTAKE
     spec exists, no valid approval                  -> SPEC_DESIGN
     spec exists, valid approval, no valid evidence  -> APPROVED
@@ -44,20 +53,28 @@ Derivation (first matching rule wins):
         not every check passing                     -> VERIFY
     spec exists, valid approval, all checks passing -> DONE
 
+``INVALID`` is a hard failure, not a display quirk: the report (human or JSON)
+is printed, the concrete ``dod`` errors go to stderr and the exit code is 1, so
+a broken block can never be mistaken for APPROVED/DONE (spec §3.8).
+
 ``--brief`` is the portfolio view (one line per active contract) and
 ``--aging-days N`` (default 30) only moves the aging thresholds of the flags
 (spec §3.5).  Every report additionally carries ``age_days`` (first git commit
 of the spec, else its mtime), ``retention`` (header, else ``ARCH.md``
-``kit-policy``), ``flags`` and the project-wide ``orphans`` -- additive keys, so
-the default human output and the JSON array shape do not change.  Flags:
+``kit-policy``), ``flags`` and the project-wide ``orphans`` object -- additive
+keys, so the default human output and the JSON array shape do not change.
+``orphans`` is ``{"evidence": [...], "approvals": [...], "retired": [...]}``
+and is repeated in every report for backward compatibility: an approval record
+whose spec was retired into ``archive/**`` is *retired* (a sanctioned retire,
+GOV-6), kept apart from a genuine *orphan* (a missing/deleted spec,
+index/undeclared file or unattributable record).  ``--brief`` prints
+``orphans: evidence=N approval=M retired=R``.  Flags are per contract -- the
+project-level counts are never mirrored into every report:
 
     retire-candidate   DONE and ``Retention: task``
     stale-approval     valid approval ``approved_at`` older than N and no
                        passing evidence
     old-draft          declared ``draft`` older than N
-    orphan-evidence    ``verify/<id>.json`` whose id is in no active/archive
-                       contract's ``dod`` list
-    orphan-approval    approval record for a missing/inactive spec
     shared-writer      a tracked path is ``allow``-covered by >= 2 active
                        contracts
     standing           ``Retention: standing``
@@ -84,24 +101,30 @@ ARCHIVE_REL = SPEC_REL / "archive"
 
 USAGE = """Usage:
     spec-status [show] [<path>] [--spec <slug|path>] [--brief] [--aging-days N]
-                [--json] [--help]
+                [--approvals-dir PATH] [--json] [--help]
 
-Report the derived Doc-Driven lifecycle state (INTAKE, DISCOVERY, SPEC_DESIGN,
-APPROVED, AUTONOMOUS_EXEC, VERIFY, DONE) per active contract spec. The tool is
-read-only: nothing is ever written.
+Report the derived Doc-Driven lifecycle state (INTAKE, SPEC_DESIGN, APPROVED,
+VERIFY, DONE) per active contract spec. The tool is read-only: nothing is ever
+written. A broken (malformed/unsafe/duplicate-id) 'dod' block is the explicit
+INVALID state: it is never shown as APPROVED/DONE and the exit code is 1.
 
 <path>       project | subdirectory | spec file (default: cwd)
---spec S     slug (file name without .md) or path; slug lookup covers the
-             active *.md files in .slim/spec (non-recursive, archive excluded)
+--spec S     slug or path; slug lookup covers the active *.md files in
+             .slim/spec first, then .slim/spec/archive/**. An archive file
+             reports role=spec, active=no and state null (no lifecycle).
 --brief      portfolio view: root/head/dirty, one line per active contract
              (state, approval, checks passing/total, flags, retention), the
-             index:/undeclared: notes and the orphan counts
+             index:/undeclared: notes and orphans: evidence=N approval=M
+             retired=R
 --aging-days N
              aging threshold in days for the stale-approval/old-draft flags
              (default 30); it never changes the state or the default output
+--approvals-dir PATH
+             approval store to read (env fallback: OPENCODE_APPROVALS_DIR);
+             default ~/.local/share/opencode/approvals
 --json       JSON array of reports (one per contract; with --spec <non-contract>
-             exactly one element whose role is not "spec"); --json wins over
-             --brief
+             exactly one element whose role is not "spec" or whose state is
+             null); --json wins over --brief
 """
 
 DECLARED_RE = re.compile(
@@ -153,7 +176,7 @@ def under_spec_dir(root: Path, spec: Path) -> bool:
 
 
 def resolve_selector(root: Path, selector: str) -> Path:
-    """Resolve ``--spec`` (slug or path) to a spec file, active or not."""
+    """Resolve ``--spec`` (slug or path) to a spec file, active first, then archive."""
     if "/" in selector or selector.endswith(".md"):
         candidate = Path(selector).expanduser()
         candidates = [candidate] if candidate.is_absolute() else [Path.cwd() / candidate, root / candidate]
@@ -169,6 +192,18 @@ def resolve_selector(root: Path, selector: str) -> Path:
     for spec in [*contracts, *indexes, *undeclared]:
         if spec.stem.lower() == wanted:
             return spec.resolve()
+    archive_dir = root / ARCHIVE_REL
+    if archive_dir.is_dir():
+        archived = sorted(
+            path
+            for path in archive_dir.rglob("*.md")
+            if path.is_file() and path.stem.lower() == wanted
+        )
+        if len(archived) == 1:
+            return archived[0].resolve()
+        if len(archived) > 1:
+            listed = ", ".join(str(path) for path in archived)
+            die(f"slug {selector!r} is ambiguous under {archive_dir}: {listed}")
     slugs = ", ".join(p.stem for p in contracts) or "none"
     die(f"no spec with slug {selector!r} in {root / SPEC_REL}; active contracts: {slugs}")
 
@@ -197,63 +232,19 @@ def scope_payload(text: str | None) -> dict | None:
     return {"allow": list(report.scope.allow), "deny": list(report.scope.deny)}
 
 
-def read_evidence(root: Path, check_id: str, digest: str | None, head: str | None) -> dict:
-    """Evidence fields for one check, including the GOV-4 staleness verdict."""
-    path = root / VERIFY_REL / f"{check_id}.json"
-    rel = (VERIFY_REL / f"{check_id}.json").as_posix()
-    result = {
-        "evidence": None,
-        "hash_matches": False,
-        "exit_code": None,
-        "passing": False,
-        "present": False,
-        "stale": True,
-        "git_head": None,
-        "tree_dirty": None,
-        "scope_sha256": None,
-    }
-    if not path.is_file():
-        return result
-    result["evidence"] = rel
+def approval_body(record_path: str | None) -> dict | None:
+    """Parsed valid approval record (for ``approved_at``), or None.
+
+    The state and the record path come from ``spec_scope.evidence_state``; only
+    the aging flag needs the record body, so it is read here once.
+    """
+    if record_path is None:
+        return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(Path(record_path).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return result
-    if not isinstance(data, dict):
-        return result
-    record_digest = data.get("spec_sha256")
-    exit_code = data.get("exit_code")
-    if not isinstance(exit_code, int) or isinstance(exit_code, bool):
-        exit_code = None
-    ev_head = data.get("git_head")
-    ev_dirty = data.get("tree_dirty")
-    ev_scope = data.get("scope_sha256")
-    result["exit_code"] = exit_code
-    result["git_head"] = ev_head if isinstance(ev_head, str) else None
-    result["tree_dirty"] = ev_dirty if isinstance(ev_dirty, bool) else None
-    result["scope_sha256"] = ev_scope if isinstance(ev_scope, str) else None
-    hash_matches = isinstance(record_digest, str) and digest is not None and record_digest == digest
-    # Missing field / different revision / dirty tree -> stale (the goal, not a bug).
-    stale = not isinstance(ev_head, str) or head is None or ev_head != head or ev_dirty is not False
-    result["hash_matches"] = hash_matches
-    result["present"] = hash_matches
-    result["stale"] = stale
-    result["passing"] = hash_matches and exit_code == 0 and not stale
-    return result
-
-
-def derive_state(has_spec: bool, has_approval: bool, checks: list[dict]) -> str:
-    if not has_spec:
-        return "INTAKE"
-    if not has_approval:
-        return "SPEC_DESIGN"
-    if not checks:
-        return "APPROVED"
-    if all(check["passing"] for check in checks):
-        return "DONE"
-    if any(check["present"] for check in checks):
-        return "VERIFY"
-    return "APPROVED"
+        return None
+    return data if isinstance(data, dict) else None
 
 
 # ---------------------------------------------------------------------------
@@ -359,21 +350,19 @@ def _dod_ids(spec: Path) -> set[str]:
     return set(spec_scope.dod_check_ids(text)) if text is not None else set()
 
 
-def _record_targets_active_contract(root: Path, recorded: object) -> bool:
-    spec = spec_scope.norm_spec_path(root, recorded)
-    if not spec.is_file() or not spec_scope.is_active_spec(root, spec):
-        return False
-    text = spec_scope.read_text(spec)
-    return text is not None and spec_scope.classify(text) == "spec"
-
-
-def collect_orphans(root: Path, contracts: list[Path]) -> dict[str, list[str]]:
+def collect_orphans(
+    root: Path, contracts: list[Path], approvals_dir: Path | None = None
+) -> dict[str, list[str]]:
     """Project-wide orphans: evidence ids owned by no spec and dead approvals.
 
     ``evidence`` lists ``verify/<id>.json`` whose ``<id>`` is absent from every
     active contract's and every archived spec's ``dod`` list.  ``approvals``
-    lists record files whose recorded ``spec`` does not resolve to an active
-    contract (missing, archived, index/undeclared or malformed).
+    lists record files of the ``orphan`` bucket of
+    ``spec_scope.classify_approval_records``: a missing/deleted spec, an
+    index/undeclared file, a path outside the spec tree or an unattributable
+    record.  ``retired`` is kept apart on purpose (spec §3.8): the recorded spec
+    exists under ``.slim/spec/archive/**``, i.e. the sanctioned retire -- dead
+    by location, not an anomaly.
     """
     known: set[str] = set()
     for spec in contracts:
@@ -390,24 +379,17 @@ def collect_orphans(root: Path, contracts: list[Path]) -> dict[str, list[str]]:
             if path.stem not in known:
                 evidence.append((VERIFY_REL / path.name).as_posix())
 
-    approvals: list[str] = []
-    record_dir = spec_scope.APPROVALS_DIR / spec_scope.root_hash(root)
-    if record_dir.is_dir():
-        for record_file in sorted(record_dir.glob("*.json")):
-            try:
-                data = json.loads(record_file.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-                data = None
-            recorded = data.get("spec") if isinstance(data, dict) else None
-            if _record_targets_active_contract(root, recorded):
-                continue
-            approvals.append(str(record_file))
-    return {"evidence": evidence, "approvals": approvals}
+    buckets = spec_scope.classify_approval_records(root, approvals_dir)
+    return {
+        "evidence": evidence,
+        "approvals": [str(record.path) for record in buckets["orphan"]],
+        "retired": [str(record.path) for record in buckets["retired"]],
+    }
 
 
 def contract_flags(
     report: dict,
-    record: dict | None,
+    approved_at: datetime.datetime | None,
     aging_days: int,
     now: datetime.datetime,
     shared: dict[str, list[str]],
@@ -419,14 +401,12 @@ def contract_flags(
         flags.append("retire-candidate")
     if retention == "standing":
         flags.append("standing")
-    if record is not None:
-        approved_at = parse_iso(record.get("approved_at"))
-        if (
-            approved_at is not None
-            and (now - approved_at).days > aging_days
-            and not any(check["passing"] for check in report["checks"])
-        ):
-            flags.append("stale-approval")
+    if (
+        approved_at is not None
+        and (now - approved_at).days > aging_days
+        and not any(check["passing"] for check in report["checks"])
+    ):
+        flags.append("stale-approval")
     declared = report["declared"]
     if isinstance(declared, str) and declared.strip().lower() == "draft":
         age = report["age_days"]
@@ -446,8 +426,15 @@ def build_report(
     aging_days: int = 30,
     now: datetime.datetime | None = None,
     shared: dict[str, list[str]] | None = None,
+    approvals_dir: Path | None = None,
 ) -> dict:
-    """One report. Non-contracts have ``state: null`` and no checks (GOV-7)."""
+    """One report, rendered by ``spec_scope.evidence_state`` (the one renderer).
+
+    Non-contracts (index/undeclared) and archived specs carry ``state: null``:
+    they have no lifecycle (GOV-3/GOV-7).  A contract whose ``dod`` block is
+    broken carries the explicit ``INVALID`` plus ``errors``; ``main`` turns that
+    into a hard failure (spec §3.8).
+    """
     spec = spec.resolve()
     stamp_now = now if now is not None else now_utc()
     digest: str | None = None
@@ -459,91 +446,37 @@ def build_report(
     except (OSError, UnicodeDecodeError):
         digest = None
         text = None
-    kind = "undeclared" if text is None else spec_scope.classify(text)
-    active = spec_scope.is_active_spec(root, spec)
+    state = spec_scope.evidence_state(root, spec, text, digest, head, approvals_dir)
+    role = str(state["role"])
+    active = bool(state["active"])
     report = {
-        "state": None,
+        "state": state["state"] if role == "spec" and active else None,
         "spec": str(spec),
         "slug": spec.stem,
-        "role": kind,
+        "role": role,
         "active": active,
+        "archived": bool(state["archived"]),
         "spec_sha256": digest,
-        "approval_record": None,
+        "approval_record": state["approval_record"],
         "declared": declared_state(text) if text is not None else None,
         "scope": scope_payload(text),
         "worktree": {"head": head, "dirty": dirty},
-        "checks": [],
+        "checks": list(state["checks"]),
+        "errors": list(state["errors"]),
         "derived_at": now_iso(),
         "age_days": spec_age_days(root, spec, stamp_now),
         "retention": None,
         "flags": [],
-        "orphans": {"evidence": [], "approvals": []},
+        "orphans": {"evidence": [], "approvals": [], "retired": []},
     }
-    if kind != "spec":
+    if role != "spec":
         return report  # index / undeclared: never a contract, no state, no dod
-
-    approval_path, record = spec_scope.find_valid_approval(root, spec)
-    if active and approval_path is not None:
-        report["approval_record"] = str(approval_path)
-    checks: list[dict] = []
-    if text is not None:
-        for declared_check in parse_dod_checks(text):
-            evidence = read_evidence(root, declared_check["id"], digest, head)
-            checks.append(
-                {
-                    "id": declared_check["id"],
-                    "cmd": declared_check["cmd"],
-                    "evidence": evidence["evidence"],
-                    "hash_matches": evidence["hash_matches"],
-                    "exit_code": evidence["exit_code"],
-                    "passing": evidence["passing"],
-                    "present": evidence["present"],
-                    "stale": evidence["stale"],
-                    "git_head": evidence["git_head"],
-                    "tree_dirty": evidence["tree_dirty"],
-                    "scope_sha256": evidence["scope_sha256"],
-                }
-            )
-    report["checks"] = checks
-    report["state"] = derive_state(True, report["approval_record"] is not None, checks)
     report["retention"] = spec_scope.retention_for(root, text, on_policy_error="task")
     if active:
-        report["flags"] = contract_flags(report, record, aging_days, stamp_now, shared or {})
+        record = approval_body(report["approval_record"])
+        approved_at = parse_iso(record.get("approved_at")) if record is not None else None
+        report["flags"] = contract_flags(report, approved_at, aging_days, stamp_now, shared or {})
     return report
-
-
-def extract_dod_block(text: str) -> str | None:
-    """Body of the first fenced block whose info string is exactly ``dod``."""
-    return spec_scope.parse_fences(text).get("dod")
-
-
-def parse_dod_checks(text: str) -> list[dict]:
-    """Parse the ``dod`` fence into [{'id','cmd'}, ...]; [] when absent."""
-    body = extract_dod_block(text)
-    if body is None:
-        return []
-    try:
-        data = json.loads(body)
-    except json.JSONDecodeError as exc:
-        die(f"invalid 'dod' block JSON: {exc}")
-    if not isinstance(data, dict) or not isinstance(data.get("checks"), list):
-        die("'dod' block must be an object with a 'checks' array")
-    checks: list[dict] = []
-    seen: set[str] = set()
-    for entry in data["checks"]:
-        if not isinstance(entry, dict):
-            die(f"'dod' check entry is not an object: {entry!r}")
-        check_id = entry.get("id")
-        cmd = entry.get("cmd")
-        if not isinstance(check_id, str) or not check_id:
-            die("each 'dod' check needs a non-empty string 'id'")
-        if not isinstance(cmd, str):
-            die(f"'dod' check {check_id!r} needs a string 'cmd'")
-        if check_id in seen:
-            die(f"duplicate 'dod' check id: {check_id!r}")
-        seen.add(check_id)
-        checks.append({"id": check_id, "cmd": cmd})
-    return checks
 
 
 def render_table(checks: list[dict]) -> str:
@@ -574,6 +507,8 @@ def render_table(checks: list[dict]) -> str:
 def print_human(report: dict) -> None:
     if report["role"] != "spec":
         state = "— (not a contract: no lifecycle state)"
+    elif report["archived"]:
+        state = "— (archived: inactive contract, no lifecycle state)"
     else:
         state = report["state"] or "—"
     print(f"Derived state (read-only, no store): {state}")
@@ -590,10 +525,16 @@ def print_human(report: dict) -> None:
         print(f"{'declared':<11}: —")
     else:
         print(f"{'declared':<11}: {declared} (display only, never authoritative)")
-    if report["role"] == "spec":
-        print(render_table(report["checks"]))
-    else:
+    if report["role"] != "spec":
         print("checks      : (not a contract; the dod circuit does not apply)")
+    elif not report["active"]:
+        print("checks      : (inactive contract; evidence is never evaluated)")
+    else:
+        print(render_table(report["checks"]))
+    if report["errors"]:
+        print(f"{'invalid':<11}: the 'dod' block cannot be trusted (exit 1):")
+        for error in report["errors"]:
+            print(f"  - {error}")
 
 
 def print_brief(
@@ -636,7 +577,7 @@ def print_brief(
             print(f"undeclared: {spec.name} (no status line)")
     print(
         f"orphans: evidence={len(orphans['evidence'])} "
-        f"approval={len(orphans['approvals'])}"
+        f"approval={len(orphans['approvals'])} retired={len(orphans['retired'])}"
     )
 
 
@@ -670,6 +611,7 @@ def main(argv: list[str]) -> int:
     aging_days = 30
     path_arg: str | None = None
     spec_arg: str | None = None
+    approvals_arg: str | None = None
     index = 0
     while index < len(rest):
         arg = rest[index]
@@ -689,6 +631,15 @@ def main(argv: list[str]) -> int:
             aging_days = parse_aging_days(rest[index])
         elif arg.startswith("--aging-days="):
             aging_days = parse_aging_days(arg.split("=", 1)[1])
+        elif arg == "--approvals-dir":
+            index += 1
+            if index >= len(rest) or not rest[index]:
+                die("--approvals-dir requires a value")
+            approvals_arg = rest[index]
+        elif arg.startswith("--approvals-dir="):
+            approvals_arg = arg.split("=", 1)[1]
+            if not approvals_arg:
+                die("--approvals-dir requires a value")
         elif arg.startswith("-") and arg != "-":
             die(f"unknown option: {arg}")
         elif path_arg is None:
@@ -696,6 +647,12 @@ def main(argv: list[str]) -> int:
         else:
             die(f"unexpected argument: {arg}")
         index += 1
+
+    # One resolver: --approvals-dir wins, then $OPENCODE_APPROVALS_DIR, then the
+    # host-local default (spec §3.8).
+    approvals_dir = spec_scope.approvals_dir_from(
+        Path(approvals_arg) if approvals_arg is not None else None
+    )
 
     start = resolve_start(path_arg)
     explicit_spec: Path | None = None
@@ -727,7 +684,7 @@ def main(argv: list[str]) -> int:
     dirty = spec_scope.tree_dirty(root)
     stamp_now = now_utc()
     contracts, indexes, undeclared = spec_scope.specs_and_indexes(root)
-    orphans = collect_orphans(root, contracts)
+    orphans = collect_orphans(root, contracts, approvals_dir)
     shared = shared_writer_specs(root, contracts)
 
     if explicit_spec is not None:
@@ -744,47 +701,53 @@ def main(argv: list[str]) -> int:
 
     reports = [
         build_report(
-            root, spec, head, dirty, aging_days=aging_days, now=stamp_now, shared=shared
+            root,
+            spec,
+            head,
+            dirty,
+            aging_days=aging_days,
+            now=stamp_now,
+            shared=shared,
+            approvals_dir=approvals_dir,
         )
         for spec in selected
     ]
-    project_flags = [
-        flag
-        for flag, present in (
-            ("orphan-evidence", bool(orphans["evidence"])),
-            ("orphan-approval", bool(orphans["approvals"])),
-        )
-        if present
-    ]
     for report in reports:
+        # Project-wide view, repeated in every report (backward compatible);
+        # ``retired`` is the sanctioned-retire bucket, kept apart from orphans.
         report["orphans"] = {
             "evidence": list(orphans["evidence"]),
             "approvals": list(orphans["approvals"]),
+            "retired": list(orphans["retired"]),
         }
-        if report["role"] == "spec" and report["active"]:
-            report["flags"].extend(flag for flag in project_flags if flag not in report["flags"])
 
     if as_json:
         print(json.dumps(reports, ensure_ascii=False, indent=2))
-        return 0
-
-    if brief:
+    elif brief:
         print_brief(root, reports, non_contracts, head, dirty, orphans)
-        return 0
+    else:
+        if not reports:
+            print("active contracts: none")
+        for position, report in enumerate(reports):
+            if position > 0:
+                print()
+            print_human(report)
+        for kind, spec in non_contracts:
+            if kind == "index":
+                print(f"index: {spec.name} (not a contract)")
+            else:
+                print(f"undeclared: {spec.name} (no status line)")
 
-    if not reports:
-        print("active contracts: none")
-    for position, report in enumerate(reports):
-        if position > 0:
-            print()
-        print_human(report)
-    for kind, spec in non_contracts:
-        if kind == "index":
-            print(f"index: {spec.name} (not a contract)")
-        else:
-            print(f"undeclared: {spec.name} (no status line)")
+    invalid = [report for report in reports if report["state"] == "INVALID"]
+    for report in invalid:
+        name = Path(report["spec"]).name
+        errors = report["errors"] or ["the 'dod' block cannot be trusted"]
+        for error in errors:
+            print(f"spec-status: error: {name}: {error}", file=sys.stderr)
+    if invalid:
+        # An INVALID contract is never silently APPROVED/DONE (spec §3.8).
+        return 1
     return 0
-
 
 
 if __name__ == "__main__":

@@ -16,7 +16,11 @@ Covers the ``portable-evidence-paths-p0`` contract on throwaway copies only:
 
 Fixtures live under pytest's ``tmp_path`` (throwaway git repositories with
 instant ``cmd: "true"`` checks); the live ``~/.local/share/opencode`` stores and
-the repository's own ``verify/`` are never touched.  Stdlib + pytest only.
+the repository's own ``verify/`` are never touched.  Since ``gate-integrity-p0``
+``bin/dod-run`` refuses to run without a valid approval of the current spec
+bytes (exit 2, no evidence), the fixture contract is approved with a
+hand-crafted record in a throwaway store passed via ``--approvals-dir``; the
+gate's own refusals are covered by ``test_dod_run.py``.  Stdlib + pytest only.
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ CHECK_ID = "smoke"
 REL_SPEC = ".slim/spec/alpha.md"
 SCOPE_OK = '{"allow": ["src/**"], "deny": []}'
 DOD_OK = '{"checks": [{"id": "smoke", "cmd": "true"}]}'
+STAMP = "2026-01-01T00:00:00+00:00"
 
 
 # ---------------------------------------------------------------------------
@@ -86,7 +91,7 @@ def make_spec(project: Path, name: str) -> Path:
 
 @pytest.fixture
 def project(tmp_path: Path) -> Path:
-    """A temp git repository with a real HEAD and one active contract."""
+    """A temp git repository with a real HEAD and one approved contract."""
     root = tmp_path / "proj"
     make_spec(root, "alpha")
     git(root, "init")
@@ -103,12 +108,53 @@ def project(tmp_path: Path) -> Path:
         "-m",
         "fixture",
     )
+    approve(root, root / REL_SPEC, store=approvals_dir(root))
     return root
+
+
+def approvals_dir(root: Path) -> Path:
+    """The throwaway approval store next to the fixture project."""
+    return root.parent / "approvals"
+
+
+def approve(root: Path, spec: Path, store: Path | None = None) -> Path:
+    """Flip the status to ``approved`` + stamp, then record the new bytes."""
+    text = spec.read_text(encoding="utf-8")
+    text = text.replace("`draft`", "`approved`", 1)
+    text = text.replace("\n\n```scope", f"\n- **Утверждено:** {STAMP} (human)\n\n```scope", 1)
+    spec.write_text(text, encoding="utf-8")
+    return write_record(root, spec, store)
+
+
+def write_record(root: Path, spec: Path, store: Path | None = None) -> Path:
+    """A hand-crafted valid approval record for the spec's current bytes."""
+    digest = hashlib.sha256(spec.read_bytes()).hexdigest()
+    record_dir = (store or approvals_dir(root)) / spec_scope.root_hash(root.resolve())
+    record_dir.mkdir(parents=True, exist_ok=True)
+    record = {
+        "root": str(root.resolve()),
+        "spec": spec.relative_to(root.resolve()).as_posix(),
+        "spec_sha256": digest,
+        "task": spec.stem,
+        "approved_by": "human",
+        "approved_at": STAMP,
+    }
+    path = record_dir / f"{spec.stem}.json"
+    path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
 
 
 def run_dod(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, str(CLI), "--root", str(root), *args],
+        [
+            sys.executable,
+            str(CLI),
+            "--root",
+            str(root),
+            "--approvals-dir",
+            str(approvals_dir(root)),
+            *args,
+        ],
         capture_output=True,
         text=True,
     )
@@ -222,6 +268,9 @@ def test_relocated_clone_rerun_keeps_verdict(project: Path, tmp_path: Path) -> N
         clone_spec.read_text(encoding="utf-8") + "\n<!-- clone edit -->\n",
         encoding="utf-8",
     )
+    # Approval records are host-local (root_hash is part of the key), so the
+    # clone needs its own record of the edited bytes before dod-run will run.
+    approve(clone, clone_spec)
 
     result = run_dod(clone, "--spec", "alpha")
 

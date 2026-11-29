@@ -28,8 +28,14 @@ $$
 $$
 
 INTAKE is observable as an empty contract listing: a project with
-``.slim/spec/`` but no spec file yet has no report element at all.  Stdlib +
-pytest only.
+``.slim/spec/`` but no spec file yet has no report element at all.  The
+gate-integrity-p0 additions are covered here too: an ``archive/**`` report has
+``state: null``/``active: false`` and slug lookup falls back to the archive;
+``INVALID`` (malformed/unsafe/duplicate ``dod``) is a hard exit-1 failure with
+the errors on stderr; approval records classify as ``retired`` (sanctioned
+retire) rather than ``orphan`` and are never mirrored into a contract's flags;
+``--approvals-dir`` and ``OPENCODE_APPROVALS_DIR`` select the same store.
+Stdlib + pytest only.
 """
 
 from __future__ import annotations
@@ -156,6 +162,11 @@ def make_repo(
 
 def approve_fixture(root: Path, home: Path, spec: Path, *, stamp: str = STAMP) -> None:
     """Flip a spec to approved and write its matching hand-crafted record."""
+    approve_into(approvals_root(home), root, spec, stamp=stamp)
+
+
+def approve_into(store: Path, root: Path, spec: Path, *, stamp: str = STAMP) -> Path:
+    """Flip a spec to approved and record the post-flip bytes in ``store``."""
     text = spec.read_text(encoding="utf-8")
     text = text.replace("`draft`", "`approved`", 1)
     text = text.replace("\n\n```scope", f"\n- **Утверждено:** {stamp} (human)\n\n```scope", 1)
@@ -169,11 +180,13 @@ def approve_fixture(root: Path, home: Path, spec: Path, *, stamp: str = STAMP) -
         "approved_by": "human",
         "approved_at": stamp,
     }
-    rec_dir = record_dir(root, home)
+    rec_dir = store / spec_scope.root_hash(root.resolve())
     rec_dir.mkdir(parents=True, exist_ok=True)
-    (rec_dir / f"{spec.stem}.json").write_text(
+    record_file = rec_dir / f"{spec.stem}.json"
+    record_file.write_text(
         json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
+    return record_file
 
 
 def record_dir(root: Path, home: Path) -> Path:
@@ -220,9 +233,17 @@ def write_evidence(
     return path
 
 
-def run(root: Path, home: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def run(
+    root: Path,
+    home: Path,
+    *args: str,
+    env_extra: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     home.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
+    # Determinism: the developer's live store must never leak into a test.
+    env.pop("OPENCODE_APPROVALS_DIR", None)
+    env.update(env_extra or {})
     return subprocess.run(
         [sys.executable, str(CLI), *args],
         cwd=root,
@@ -487,7 +508,7 @@ def test_default_output_and_existing_json_keys_unchanged(tmp_path: Path) -> None
     assert report["age_days"] == 0
     assert report["retention"] == "task"
     assert report["flags"] == []
-    assert report["orphans"] == {"evidence": [], "approvals": []}
+    assert report["orphans"] == {"evidence": [], "approvals": [], "retired": []}
 
 
 # ---------------------------------------------------------------------------
@@ -523,7 +544,7 @@ def test_brief_portfolio_view(tmp_path: Path) -> None:
     assert "beta  SPEC_DESIGN  approval=—  checks=0/2  flags=—  retention=task" in lines
     assert "index: ROADMAP.md (not a contract)" in lines
     assert "undeclared: notes.md (no status line)" in lines
-    assert "orphans: evidence=0 approval=0" in lines
+    assert "orphans: evidence=0 approval=0 retired=0" in lines
 
 
 def test_brief_without_contracts(tmp_path: Path) -> None:
@@ -541,7 +562,7 @@ def test_brief_without_contracts(tmp_path: Path) -> None:
     assert "active contracts: none" in result.stdout
     assert "index: ROADMAP.md (not a contract)" in result.stdout
     assert "undeclared: notes.md (no status line)" in result.stdout
-    assert "orphans: evidence=0 approval=0" in result.stdout
+    assert "orphans: evidence=0 approval=0 retired=0" in result.stdout
 
 
 def test_brief_json_wins(tmp_path: Path) -> None:
@@ -699,7 +720,7 @@ def test_aging_days_rejects_invalid_values(tmp_path: Path, value: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_orphan_evidence_and_approval(tmp_path: Path) -> None:
+def test_orphan_evidence_and_approval_are_project_level_only(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     home = tmp_path / "home"
     spec = root / ".slim" / "spec" / "alpha.md"
@@ -728,14 +749,17 @@ def test_orphan_evidence_and_approval(tmp_path: Path) -> None:
 
     assert report["orphans"]["evidence"] == ["verify/ghost.json"]
     assert report["orphans"]["approvals"] == [str(dead_record)]
-    assert "orphan-evidence" in report["flags"]
-    assert "orphan-approval" in report["flags"]
+    assert report["orphans"]["retired"] == []
+    # Project-level counts are reported once (brief/JSON), never mirrored into
+    # every active contract's flags (spec §3.8).
+    assert "orphan-evidence" not in report["flags"]
+    assert "orphan-approval" not in report["flags"]
 
     brief = run(root, home, "--brief")
-    assert "orphans: evidence=1 approval=1" in brief.stdout
+    assert "orphans: evidence=1 approval=1 retired=0" in brief.stdout
 
 
-def test_evidence_of_an_archived_spec_is_not_orphan(tmp_path: Path) -> None:
+def test_orphan_evidence_of_an_archived_spec_is_not_orphan(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     archive = root / ".slim" / "spec" / "archive"
     archive.mkdir(parents=True)
@@ -790,4 +814,321 @@ def test_non_contract_report_has_additive_keys(tmp_path: Path) -> None:
     assert report["state"] is None
     assert report["retention"] is None
     assert report["flags"] == []
-    assert set(report["orphans"]) == {"evidence", "approvals"}
+    assert set(report["orphans"]) == {"evidence", "approvals", "retired"}
+
+
+# ---------------------------------------------------------------------------
+# Archive: state null, explicit report, slug lookup (spec §3.8)
+# ---------------------------------------------------------------------------
+
+
+def move_to_archive(root: Path, spec: Path) -> Path:
+    """The sanctioned retire shape: move the spec, leave everything else alone."""
+    target = root / ".slim" / "spec" / "archive" / spec.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    spec.replace(target)
+    return target
+
+
+def test_archived_spec_reports_state_null_and_inactive(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+    archived = move_to_archive(root, root / ".slim" / "spec" / "alpha.md")
+
+    report = report_of(run(root, home, "--spec", str(archived), "--json"))
+
+    assert report["role"] == "spec"
+    assert report["active"] is False
+    assert report["state"] is None
+    assert report["archived"] is True
+    assert report["approval_record"] is None
+    assert report["checks"] == []
+    assert report["retention"] == "task"
+
+    human = run(root, home, str(archived))
+    assert human.returncode == 0, human.stderr
+    assert "archived: inactive contract, no lifecycle state" in human.stdout
+    assert "evidence is never evaluated" in human.stdout
+
+    via_selector = report_of(run(root, home, "--spec", str(archived), "--json"))
+    assert via_selector["state"] is None and via_selector["active"] is False
+
+    default = run(root, home)
+    assert "active contracts: none" in default.stdout
+    assert "alpha.md" not in default.stdout
+
+
+def test_slug_lookup_falls_back_to_archive(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+    archived = move_to_archive(root, root / ".slim" / "spec" / "alpha.md")
+
+    report = report_of(run(root, home, "--spec", "alpha", "--json"))
+
+    assert report["spec"] == str(archived.resolve())
+    assert report["state"] is None
+    assert report["active"] is False
+
+
+def test_active_slug_wins_over_the_archive(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+    move_to_archive(root, root / ".slim" / "spec" / "alpha.md")
+    active = write_spec(root, "alpha")
+
+    report = report_of(run(root, home, "--spec", "alpha", "--json"))
+
+    assert report["spec"] == str(active.resolve())
+    assert report["role"] == "spec" and report["active"] is True
+    assert report["state"] == "SPEC_DESIGN"
+
+
+def test_ambiguous_archive_slug_is_rejected(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+    move_to_archive(root, root / ".slim" / "spec" / "alpha.md")
+    nested = root / ".slim" / "spec" / "archive" / "old"
+    nested.mkdir(parents=True)
+    (nested / "alpha.md").write_text(
+        "# duplicate\n\n- **Статус спецификации:** `approved`\n", encoding="utf-8"
+    )
+
+    result = run(root, home, "--spec", "alpha")
+
+    assert result.returncode == 1
+    assert "ambiguous" in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# Retired vs orphan (spec §3.8)
+# ---------------------------------------------------------------------------
+
+
+def test_retired_approval_is_not_an_orphan(tmp_path: Path) -> None:
+    root, spec, home = done_fixture(tmp_path)
+    record = record_dir(root, home) / "alpha.json"
+    archived = move_to_archive(root, spec)
+
+    report = report_of(run(root, home, "--spec", "alpha", "--json"))
+
+    assert report["spec"] == str(archived.resolve())
+    assert report["state"] is None
+    assert report["orphans"]["retired"] == [str(record)]
+    assert report["orphans"]["approvals"] == []
+
+    brief = run(root, home, "--brief")
+    assert brief.returncode == 0, brief.stderr
+    assert "orphans: evidence=0 approval=0 retired=1" in brief.stdout
+
+    # The CLI and the shared classifier agree (one classification).
+    buckets = spec_scope.classify_approval_records(root, approvals_root(home))
+    assert [item.path for item in buckets["retired"]] == [record]
+    assert buckets["orphan"] == ()
+
+
+def test_orphan_record_stays_an_orphan_without_an_archive_counterpart(
+    tmp_path: Path,
+) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+    dead = record_dir(root, home) / "gone.json"
+    dead.parent.mkdir(parents=True, exist_ok=True)
+    dead.write_text(
+        json.dumps(
+            {
+                "root": str(root.resolve()),
+                "spec": str(root / ".slim" / "spec" / "gone.md"),
+                "spec_sha256": "0" * 64,
+                "approved_at": STAMP,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    report = report_of(run(root, home, "--spec", "alpha", "--json"))
+
+    assert report["orphans"]["approvals"] == [str(dead)]
+    assert report["orphans"]["retired"] == []
+
+
+# ---------------------------------------------------------------------------
+# Approval store: --approvals-dir / env parity (spec §3.8)
+# ---------------------------------------------------------------------------
+
+
+def test_approvals_dir_flag_env_and_equals_form_select_one_store(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+    alt = tmp_path / "alt-approvals"
+    spec = root / ".slim" / "spec" / "alpha.md"
+    approve_into(alt, root, spec)
+
+    default = report_of(run(root, home, "--spec", "alpha", "--json"))
+    flagged = report_of(
+        run(root, home, "--spec", "alpha", "--approvals-dir", str(alt), "--json")
+    )
+    equals = report_of(
+        run(root, home, "--spec", "alpha", f"--approvals-dir={alt}", "--json")
+    )
+    env_used = report_of(
+        run(
+            root,
+            home,
+            "--spec",
+            "alpha",
+            "--json",
+            env_extra={"OPENCODE_APPROVALS_DIR": str(alt)},
+        )
+    )
+
+    assert default["state"] == "SPEC_DESIGN"
+    assert default["approval_record"] is None
+    for report in (flagged, equals, env_used):
+        assert report["state"] == "APPROVED"
+        assert report["approval_record"] is not None
+        assert Path(report["approval_record"]).is_relative_to(alt)
+
+    def selected(report: dict) -> tuple:
+        return (report["state"], report["approval_record"], report["orphans"])
+
+    assert selected(flagged) == selected(equals) == selected(env_used)
+
+
+def test_approvals_dir_selects_the_orphan_view(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+    alt = tmp_path / "alt-approvals"
+    rec_dir = alt / spec_scope.root_hash(root.resolve())
+    rec_dir.mkdir(parents=True)
+    dead = rec_dir / "gone.json"
+    dead.write_text(
+        json.dumps(
+            {
+                "root": str(root.resolve()),
+                "spec": ".slim/spec/gone.md",
+                "spec_sha256": "0" * 64,
+                "approved_at": STAMP,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    default = report_of(run(root, home, "--spec", "alpha", "--json"))
+    alt_report = report_of(
+        run(root, home, "--spec", "alpha", "--approvals-dir", str(alt), "--json")
+    )
+    brief = run(root, home, "--brief", "--approvals-dir", str(alt))
+
+    assert default["orphans"]["approvals"] == []
+    assert alt_report["orphans"]["approvals"] == [str(dead)]
+    assert "orphans: evidence=0 approval=1 retired=0" in brief.stdout
+
+
+def test_approvals_dir_requires_a_value(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+
+    missing = run(root, home, "--approvals-dir")
+    empty = run(root, home, "--approvals-dir=")
+
+    assert missing.returncode == 1 and "--approvals-dir" in missing.stderr
+    assert empty.returncode == 1 and "--approvals-dir" in empty.stderr
+
+
+# ---------------------------------------------------------------------------
+# INVALID: an explicit hard failure, never APPROVED/DONE (spec §3.8)
+# ---------------------------------------------------------------------------
+
+BROKEN_DODS = [
+    ("{not json", "invalid 'dod' block JSON"),
+    (
+        '{"checks": [{"id": "a", "cmd": "true"}, {"id": "a", "cmd": "true"}]}',
+        "duplicate",
+    ),
+    ('{"checks": [{"id": "../../escape", "cmd": "true"}]}', "unsafe dod check id"),
+]
+
+
+@pytest.mark.parametrize(("dod_body", "fragment"), BROKEN_DODS)
+def test_invalid_dod_is_a_hard_error(
+    tmp_path: Path, dod_body: str, fragment: str
+) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+    write_spec(root, "broken", dod_body=dod_body)
+
+    result = run(root, home, "--spec", "broken", "--json")
+
+    assert result.returncode == 1
+    payload = json.loads(result.stdout)  # JSON stays parseable and complete
+    assert len(payload) == 1
+    assert payload[0]["state"] == "INVALID"
+    assert payload[0]["errors"]
+    assert "spec-status: error:" in result.stderr
+    assert fragment in result.stderr
+
+    human = run(root, home, "--spec", "broken")
+    assert human.returncode == 1
+    assert "Derived state (read-only, no store): INVALID" in human.stdout
+    assert "cannot be trusted" in human.stdout
+
+
+def test_brief_fails_loudly_when_any_contract_is_invalid(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+    write_spec(root, "broken", dod_body="{not json")
+
+    result = run(root, home, "--brief")
+
+    assert result.returncode == 1
+    assert "broken  INVALID" in result.stdout
+    assert "spec-status: error: broken.md" in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# The documented state matrix of valid contracts is unchanged
+# ---------------------------------------------------------------------------
+
+
+def test_state_matrix_is_unchanged_for_valid_contracts(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)  # alpha stays a draft (a1/a2, unapproved)
+    write_spec(root, "beta")
+    write_spec(
+        root, "gamma", dod_body='{"checks": [{"id": "g1", "cmd": "true"}]}'
+    )
+    write_spec(
+        root,
+        "delta",
+        dod_body='{"checks": [{"id": "d1", "cmd": "true"}, {"id": "d2", "cmd": "true"}]}',
+    )
+    commit_all(root)
+    home = tmp_path / "home"
+    for slug in ("beta", "gamma", "delta"):
+        approve_fixture(root, home, root / ".slim" / "spec" / f"{slug}.md")
+    head = git_head(root)
+    write_evidence(
+        root,
+        root / ".slim" / "spec" / "gamma.md",
+        "g1",
+        git_head_value=head,
+        exit_code=1,
+    )
+    for check_id in ("d1", "d2"):
+        write_evidence(
+            root, root / ".slim" / "spec" / "delta.md", check_id, git_head_value=head
+        )
+
+    payload = json.loads(run(root, home, "--json").stdout)
+    states = {report["slug"]: report["state"] for report in payload}
+
+    assert states == {
+        "alpha": "SPEC_DESIGN",
+        "beta": "APPROVED",
+        "gamma": "VERIFY",
+        "delta": "DONE",
+    }
+    for report in payload:
+        assert {"archived", "errors"} <= set(report)
+        assert report["errors"] == []
