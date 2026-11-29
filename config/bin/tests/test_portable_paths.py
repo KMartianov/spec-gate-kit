@@ -18,15 +18,18 @@ Fixtures live under pytest's ``tmp_path`` (throwaway git repositories with
 instant ``cmd: "true"`` checks); the live ``~/.local/share/opencode`` stores and
 the repository's own ``verify/`` are never touched.  Since ``gate-integrity-p0``
 ``bin/dod-run`` refuses to run without a valid approval of the current spec
-bytes (exit 2, no evidence), the fixture contract is approved with a
-hand-crafted record in a throwaway store passed via ``--approvals-dir``; the
-gate's own refusals are covered by ``test_dod_run.py``.  Stdlib + pytest only.
+bytes (exit 2, no evidence) and its store is fixed host-local (no flag/env
+override), isolation is by ``HOME``: each invocation runs with
+``HOME=<tmp>/home`` and hand-crafted records live under
+``<HOME>/.local/share/opencode/approvals/<root_hash>/``.  The gate's own
+refusals are covered by ``test_dod_run.py``.  Stdlib + pytest only.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -108,13 +111,18 @@ def project(tmp_path: Path) -> Path:
         "-m",
         "fixture",
     )
-    approve(root, root / REL_SPEC, store=approvals_dir(root))
+    approve(root, root / REL_SPEC)
     return root
 
 
-def approvals_dir(root: Path) -> Path:
-    """The throwaway approval store next to the fixture project."""
-    return root.parent / "approvals"
+def home_dir(root: Path) -> Path:
+    """The throwaway ``$HOME`` next to the fixture project."""
+    return root.parent / "home"
+
+
+def store_dir(root: Path) -> Path:
+    """The host-local approval store a redirected ``HOME`` produces."""
+    return home_dir(root) / ".local" / "share" / "opencode" / "approvals"
 
 
 def approve(root: Path, spec: Path, store: Path | None = None) -> Path:
@@ -129,7 +137,7 @@ def approve(root: Path, spec: Path, store: Path | None = None) -> Path:
 def write_record(root: Path, spec: Path, store: Path | None = None) -> Path:
     """A hand-crafted valid approval record for the spec's current bytes."""
     digest = hashlib.sha256(spec.read_bytes()).hexdigest()
-    record_dir = (store or approvals_dir(root)) / spec_scope.root_hash(root.resolve())
+    record_dir = (store or store_dir(root)) / spec_scope.root_hash(root.resolve())
     record_dir.mkdir(parents=True, exist_ok=True)
     record = {
         "root": str(root.resolve()),
@@ -145,18 +153,14 @@ def write_record(root: Path, spec: Path, store: Path | None = None) -> Path:
 
 
 def run_dod(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run the CLI with ``HOME`` redirected to the fixture's throwaway home."""
+    home = home_dir(root)
+    home.mkdir(parents=True, exist_ok=True)
     return subprocess.run(
-        [
-            sys.executable,
-            str(CLI),
-            "--root",
-            str(root),
-            "--approvals-dir",
-            str(approvals_dir(root)),
-            *args,
-        ],
+        [sys.executable, str(CLI), "--root", str(root), *args],
         capture_output=True,
         text=True,
+        env={**os.environ, "HOME": str(home)},
     )
 
 

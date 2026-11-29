@@ -3,8 +3,12 @@
 Every test drives the CLI as a subprocess (``sys.executable`` + the ``dod-run``
 path) against a throwaway git repository under pytest's ``tmp_path``; the real
 project's ``verify/`` and the live ``~/.local/share/opencode`` store are never
-touched (each invocation passes ``--approvals-dir <tmp>/approvals``, a
-hand-crafted throwaway store).  The ``project`` fixture is an **approved**
+touched.  Isolation is by ``HOME``: each invocation runs with
+``HOME=<tmp>/home`` and hand-crafted records live under
+``<HOME>/.local/share/opencode/approvals/<root_hash>/`` -- the store is the
+fixed host-local ``spec_scope.APPROVALS_DIR`` and ``dod-run`` exposes no
+override (a flag or env override would let a caller hand-craft a record in
+scratch space and run a draft spec).  The ``project`` fixture is an **approved**
 contract: the status line is flipped and a matching record over the post-flip
 bytes is written by hand.  Gate-negative tests either skip the record (draft),
 edit the spec after recording it (stale) or move it into ``archive/**``.  The
@@ -100,15 +104,20 @@ def make_project(tmp_path: Path, *, dod_body: str | None = DOD_OK) -> Path:
     return root
 
 
-def approvals_dir(root: Path) -> Path:
-    """The throwaway approval store next to the fixture project."""
-    return root.parent / "approvals"
+def home_dir(root: Path) -> Path:
+    """The throwaway ``$HOME`` next to the fixture project."""
+    return root.parent / "home"
 
 
-def write_record(root: Path, spec: Path) -> Path:
+def store_dir(root: Path) -> Path:
+    """The host-local approval store a redirected ``HOME`` produces."""
+    return home_dir(root) / ".local" / "share" / "opencode" / "approvals"
+
+
+def write_record(root: Path, spec: Path, store: Path | None = None) -> Path:
     """A hand-crafted valid approval record for the spec's current bytes."""
     digest = hashlib.sha256(spec.read_bytes()).hexdigest()
-    record_dir = approvals_dir(root) / spec_scope.root_hash(root.resolve())
+    record_dir = (store or store_dir(root)) / spec_scope.root_hash(root.resolve())
     record_dir.mkdir(parents=True, exist_ok=True)
     record = {
         "root": str(root.resolve()),
@@ -143,17 +152,19 @@ def project(tmp_path: Path) -> Path:
 def run_dod(
     root: Path,
     *args: str,
-    use_flag: bool = True,
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    command = [sys.executable, str(CLI), "--root", str(root)]
-    if use_flag:
-        command.extend(["--approvals-dir", str(approvals_dir(root))])
+    """Run the CLI with ``HOME`` redirected to the fixture's throwaway home."""
+    home = home_dir(root)
+    home.mkdir(parents=True, exist_ok=True)
+    child_env = {**os.environ, "HOME": str(home)}
+    if env:
+        child_env.update(env)
     return subprocess.run(
-        command + list(args),
+        [sys.executable, str(CLI), "--root", str(root), *args],
         capture_output=True,
         text=True,
-        env=env,
+        env=child_env,
     )
 
 
@@ -222,7 +233,9 @@ def test_archived_spec_is_refused(tmp_path: Path) -> None:
 def test_wave_run_style_invocation_is_refused_without_approval(tmp_path: Path) -> None:
     """``wave-run`` delegates execution to ``dod-run --only``; the gate holds."""
     root = make_project(tmp_path)
-    env = {**os.environ, "OPENCODE_APPROVALS_DIR": str(approvals_dir(root))}
+    home = home_dir(root)
+    home.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "HOME": str(home)}
 
     result = subprocess.run(
         [
@@ -246,27 +259,46 @@ def test_wave_run_style_invocation_is_refused_without_approval(tmp_path: Path) -
     assert not (root / "verify").exists()
 
 
-def test_env_approvals_dir_fallback(tmp_path: Path) -> None:
+def test_open_code_approvals_env_is_ignored(tmp_path: Path) -> None:
+    """A record outside the fixed host-local store must not open the gate."""
+    root = make_project(tmp_path)
+    spec = root / ".slim" / "spec" / "alpha.md"
+    # Flip the status and record the new bytes in a *bogus* store, the one the
+    # env variable points at; the fixed store stays empty.
+    text = spec.read_text(encoding="utf-8")
+    text = text.replace("`draft`", "`approved`", 1)
+    text = text.replace("\n\n```scope", f"\n- **Утверждено:** {STAMP} (human)\n\n```scope", 1)
+    spec.write_text(text, encoding="utf-8")
+    bogus = tmp_path / "bogus-approvals"
+    write_record(root, spec, store=bogus)
+
+    result = run_dod(
+        root, "--spec", "alpha", env={"OPENCODE_APPROVALS_DIR": str(bogus)}
+    )
+
+    assert result.returncode == 2, result.stderr
+    assert "no valid approval" in result.stderr
+    assert str(bogus) not in result.stderr  # the fixed store is named, not the env one
+    assert not (root / "verify").exists()
+
+
+@pytest.mark.parametrize("form", ["space", "equals"])
+def test_approvals_dir_flag_is_not_supported(tmp_path: Path, form: str) -> None:
+    """dod-run exposes no store override: both spellings are unknown options."""
     root = make_project(tmp_path)
     approve(root, root / ".slim" / "spec" / "alpha.md")
-    env = {**os.environ, "OPENCODE_APPROVALS_DIR": str(approvals_dir(root))}
+    bogus = tmp_path / "bogus"
+    argv = (
+        ["--approvals-dir", str(bogus)]
+        if form == "space"
+        else [f"--approvals-dir={bogus}"]
+    )
 
-    result = run_dod(root, "--spec", "alpha", use_flag=False, env=env)
+    result = run_dod(root, *argv, "--spec", "alpha")
 
-    assert result.returncode == 0, result.stderr
-    assert evidence_file(root).is_file()
-
-
-def test_approvals_dir_flag_beats_env(tmp_path: Path) -> None:
-    root = make_project(tmp_path)
-    approve(root, root / ".slim" / "spec" / "alpha.md")
-    empty_store = tmp_path / "empty-approvals"
-    env = {**os.environ, "OPENCODE_APPROVALS_DIR": str(empty_store)}
-
-    result = run_dod(root, "--spec", "alpha", env=env)
-
-    assert result.returncode == 0, result.stderr
-    assert not empty_store.exists()
+    assert result.returncode == 1, result.stderr
+    assert "unknown option: --approvals-dir" in result.stderr
+    assert not (root / "verify").exists()
 
 
 def test_list_is_gated_and_prints_for_approved(tmp_path: Path) -> None:
@@ -290,8 +322,9 @@ def test_help_mentions_the_approval_gate(tmp_path: Path) -> None:
     )
 
     assert result.returncode == 0
-    assert "--approvals-dir" in result.stdout
     assert "no valid approval" in result.stdout
+    assert "no flag or environment" in result.stdout
+    assert "--approvals-dir" not in result.stdout  # no store override
 
 
 # ---------------------------------------------------------------------------

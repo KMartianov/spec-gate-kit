@@ -17,7 +17,7 @@
     "bin/dod-run": {
       "mode": "0755",
       "pack": "core",
-      "sha256": "cdfe0922017f7de3e2f5d85967bd2e76211ee660ebaf3eee4fb4aeeb47e37b86",
+      "sha256": "e4d9930e679e81ade549e10bb8bf232084f570067233be6b2ddd7f2984dbd088",
       "source": "config/bin/dod-run",
       "type": "file"
     },
@@ -415,7 +415,7 @@
   "manifest_note": "hashes confirm bytes, not authenticity",
   "schema_version": 1,
   "source": {
-    "commit": "018bfada07d4aa8f67c2ca7b6e052f3d117ce741",
+    "commit": "b8a85540c740970ad603c3cc37b71195a2983486",
     "dirty": true,
     "kind": "checkout"
   },

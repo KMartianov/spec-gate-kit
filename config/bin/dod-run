@@ -3,7 +3,7 @@
 
 Usage:
     dod-run [--spec <slug|path>] [--root <path>] [--only <id>]... [--timeout <sec>]
-            [--list] [--json] [--approvals-dir <path>] [--help]
+            [--list] [--json] [--help]
 
 Reads the ``dod`` fenced code block from the spec (a block whose info string is
 exactly ``dod``), parses its body as JSON shaped ``{"checks": [{"id", "cmd"},
@@ -25,10 +25,15 @@ current spec bytes).  Without one the tool refuses with
 evidence is written.  This applies to every mode, ``--list``/``--json``
 included: ``dod-run`` is the execution door of an approved contract, so a draft,
 an edited-after-approval spec and an archived contract are never a legal way to
-run their ``cmd`` strings.  The store is ``--approvals-dir``, else
-``$OPENCODE_APPROVALS_DIR``, else the host-local default -- the single resolver
-``spec_scope.approvals_dir_from``; ``wave-run`` inherits the gate because it
-delegates execution to ``dod-run``.
+run their ``cmd`` strings.
+
+The approval store is the fixed host-local :data:`spec_scope.APPROVALS_DIR`
+(``~/.local/share/opencode/approvals``).  There is deliberately **no**
+``--approvals-dir`` flag and **no** environment override: a caller-selectable
+store would be a legal bypass of the gate (hand-craft a record under
+``/tmp/opencode`` with a matching ``spec_sha256`` and run a draft spec).  The
+store stays host-local and is only written by the human-only ``spec-approve``.
+``wave-run`` inherits the gate because it delegates execution to ``dod-run``.
 
 ``--only`` may be repeated to select individual checks (default: every check).
 ``--list`` prints ``id<TAB>cmd`` and exits without running anything. The default
@@ -109,7 +114,7 @@ DENYLIST = (
 
 USAGE = """Usage:
     dod-run [--spec <slug|path>] [--root <path>] [--only <id>]... [--timeout <sec>]
-            [--list] [--json] [--approvals-dir <path>] [--help]
+            [--list] [--json] [--help]
 
 Run the spec's machine-readable ``dod`` checks and write
 ``<root>/verify/<id>.json`` evidence for each (v2: git_head, tree_dirty,
@@ -117,7 +122,8 @@ scope_sha256 attest the code revision). ``--spec`` takes a path or the slug of
 an active contract; index, undeclared and archive/** files are refused.
 A valid approval for the spec's current bytes is required first: without one the
 tool exits 2 with ``error: no valid approval`` and writes nothing. The store is
---approvals-dir, else $OPENCODE_APPROVALS_DIR, else the host-local default.
+the fixed host-local ~/.local/share/opencode/approvals -- no flag or environment
+override (an overridable store would bypass the gate).
 ``--list`` prints ``id<TAB>cmd`` without running. ``--only`` (repeatable)
 selects individual checks. Default timeout 900s; a timeout records
 ``exit_code`` 124 and ``"timeout": true``. Exit 0 iff every selected check
@@ -248,7 +254,7 @@ def resolve_root_and_spec(
     return root, spec
 
 
-def require_approval(root: Path, spec: Path, approvals_dir: Path) -> None:
+def require_approval(root: Path, spec: Path) -> None:
     """Refuse to operate unless a valid approval of the current bytes exists.
 
     ``spec_scope.find_valid_approval`` is the shared identity check (spec §3.6):
@@ -257,7 +263,14 @@ def require_approval(root: Path, spec: Path, approvals_dir: Path) -> None:
     spec invalidates it; both are refused with ``EXIT_NO_APPROVAL`` before any
     command runs, so ``dod-run`` stops being a legal way to execute an
     unapproved ``cmd``.
+
+    The store is **fixed** to :data:`spec_scope.APPROVALS_DIR`.  It is passed
+    explicitly so ``find_valid_approval``'s resolver cannot pick up
+    ``OPENCODE_APPROVALS_DIR``: a caller-controlled store (flag or environment)
+    would be a legal bypass of the gate -- hand-craft a record under
+    ``/tmp/opencode`` with a matching digest and a draft spec would run.
     """
+    approvals_dir = spec_scope.APPROVALS_DIR
     _record_file, record = spec_scope.find_valid_approval(root, spec, approvals_dir)
     if record is not None:
         return
@@ -483,7 +496,6 @@ def main(argv: list[str]) -> int:
 
     spec_arg: str | None = None
     root_arg: str | None = None
-    approvals_arg: str | None = None
     only: list[str] = []
     list_only = False
     as_json = False
@@ -502,15 +514,6 @@ def main(argv: list[str]) -> int:
             if index >= len(args):
                 die("--root requires a value")
             root_arg = args[index]
-        elif arg == "--approvals-dir":
-            index += 1
-            if index >= len(args):
-                die("--approvals-dir requires a value")
-            approvals_arg = args[index]
-        elif arg.startswith("--approvals-dir="):
-            approvals_arg = arg.split("=", 1)[1]
-            if not approvals_arg:
-                die("--approvals-dir requires a value")
         elif arg == "--only":
             index += 1
             if index >= len(args):
@@ -538,12 +541,13 @@ def main(argv: list[str]) -> int:
         index += 1
 
     root, spec = resolve_root_and_spec(root_arg, spec_arg)
-    approvals_dir = spec_scope.approvals_dir_from(approvals_arg)
 
     # (spec §3.6) The execution door is closed until a human approval of these
     # exact bytes exists: no check is parsed for execution, nothing runs and no
-    # evidence is written.  `--list` is gated too -- see the module docstring.
-    require_approval(root, spec, approvals_dir)
+    # evidence is written.  The store is fixed host-local (no flag/env) so a
+    # caller cannot point the gate at a hand-crafted record.  `--list` is gated
+    # too -- see the module docstring.
+    require_approval(root, spec)
 
     try:
         spec_bytes = spec.read_bytes()
