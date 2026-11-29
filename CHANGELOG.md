@@ -5,6 +5,28 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/);
 версионирование — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.4.0] — 2026-11-29
+
+### Added
+- `bin/spec-retire`: терминальный переход `DONE → archive/**` без удаления;
+  агент вправе `--done` для DONE/non-standing, `--force`/standing — только человек.
+- `spec-status --brief/--aging`: retire-candidate, stale-approval, old-draft,
+  orphan-evidence, orphan-approval, shared-writer, standing; JSON.
+- `.slim/drafts/**` — always-writable, не нормативная agent-зона; `docs/**`
+  остаётся закрытым.
+- `ARCH.md` `kit-policy` (`retention.default`) и `Retention` в шапке спеки.
+- `config/command/spec-retire.md` — human-only TUI-команда.
+
+### Changed
+- `spec-approve`/`spec-preflight`: deny-shadow и dod-history против **валидных**
+  approvals; allow/allow — warning. `--all` пропускает DONE и при hard-конфликте
+  не одобряет ничего.
+- Шаблон спеки: `deny` — только защитные зоны; non-goals не перечисляются в deny.
+- `spec-new` создаёт `.slim/drafts/` и gitignore-строку.
+
+### Not in this release
+- `freshness-p0` (`scope_sha256`), `worktree-lanes-p0`, `docs-lifecycle-p0`.
+
 ## [0.3.0] — 2026-11-29
 
 ### Added

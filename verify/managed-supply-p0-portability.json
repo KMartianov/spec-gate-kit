@@ -1,0 +1,14 @@
+{
+  "check": "managed-supply-p0-portability",
+  "cmd": "python3 config/tools/gov/check_portability.py config",
+  "exit_code": 0,
+  "started_at": "2026-11-29T12:41:19.021962+00:00",
+  "finished_at": "2026-11-29T12:41:19.112194+00:00",
+  "duration_s": 0.09,
+  "spec": ".slim/spec/managed-supply-p0.md",
+  "spec_sha256": "e53aeff33ce33cc1bac8f17f9b27ee18855457f303766678bea9063fa8b6d9fc",
+  "tail": "check_portability: config: clean\n",
+  "git_head": "4b701892ad0e4cb18477511d21ffe01708759d92",
+  "tree_dirty": false,
+  "scope_sha256": "2fe5b2c22acbf6a3fa35583476d431c2ba2a60100ab06b1933009d4753e73d76"
+}

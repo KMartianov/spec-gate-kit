@@ -712,3 +712,57 @@ test("27. a failed audit write is retryable: boot is not consumed and seq has no
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+// --- drafts zone (§3.1 / §3.7) ----------------------------------------------
+//
+// `.slim/drafts/**` is always writable (no approval needed, no mandate
+// granted); `docs/**` stays refused — including a drafts-looking path nested
+// under docs and under an active `.slim/GATE-OFF`.
+
+const draftsProject = makeProject("drafts", true)
+const draftsGateOff = makeProject("drafts-gate-off", true)
+writeFileSync(path.join(draftsGateOff, ".slim", "GATE-OFF"), "")
+
+test("28. .slim/drafts/** is writable without approval and grants no mandate", async () => {
+  const target = path.join(draftsProject, ".slim", "drafts", "notes.md")
+  await expectAllowed(draftsProject, "edit", { filePath: target })
+
+  // The drafts write is audited with its own reason, as an allowed gated decision.
+  const last = JSON.parse(auditLines().at(-1)!)
+  assert.equal(last.decision, "allowed")
+  assert.equal(last.reason, "drafts-zone")
+
+  // Drafting grants nothing: an unknown writer on code is still fail-closed
+  // (no approval exists in this project).
+  const msg = await expectBlocked(draftsProject, "frobnicate", { path: path.join(draftsProject, "src", "a.ts") })
+  assert.match(msg, /\[SPEC-GATE BLOCKED\]/)
+  assert.ok(msg.includes("no-approval"), `expected reason no-approval, got:\n${msg}`)
+})
+
+test("29. docs/** stays blocked: drafts never open it, not even with GATE-OFF", async () => {
+  const viaDrafts = await expectBlocked(draftsProject, "write", { filePath: path.join(draftsProject, "docs", "reference", "x.md") })
+  assert.match(viaDrafts, /docs-immutable/)
+
+  // A drafts-looking segment under docs/ is still docs.
+  const nested = await expectBlocked(draftsGateOff, "write", {
+    filePath: path.join(draftsGateOff, "docs", ".slim", "drafts", "x.md"),
+  })
+  assert.match(nested, /docs-immutable/)
+})
+
+test("30. .slim/spec/** remains writable without approval (spec-dir)", async () => {
+  await expectAllowed(draftsProject, "edit", { filePath: path.join(draftsProject, ".slim", "spec", "task.md") })
+  const last = JSON.parse(auditLines().at(-1)!)
+  assert.equal(last.reason, "spec-dir")
+})
+
+test("31. drafts detection is path-based, not name-based", () => {
+  const root = draftsProject
+  assert.equal(__test.DRAFTS_REL, path.join(".slim", "drafts"))
+  assert.equal(__test.isDraftPath(root, path.join(root, ".slim", "drafts", "x.md")), true)
+  assert.equal(__test.isDraftPath(root, path.join(root, ".slim", "drafts")), true)
+  assert.equal(__test.isDraftPath(root, path.join(root, ".slim", "drafts-other", "x.md")), false)
+  assert.equal(__test.isDraftPath(root, path.join(root, ".slim", "spec", "x.md")), false)
+  // drafts is not a spec path and vice versa
+  assert.equal(__test.isSpecPath(root, path.join(root, ".slim", "drafts", "x.md")), false)
+})

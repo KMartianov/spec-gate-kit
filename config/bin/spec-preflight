@@ -3,19 +3,29 @@
 
 Usage:
     spec-preflight [<path-inside-project>] [--spec <slug|path>] [--json]
-                   [--quiet] [--all-owners] [--help]
+                   [--quiet] [--all-owners] [--approvals-dir PATH] [--help]
 
 Collects the cross-contract defects that make a wave of DoD runs impossible or
 wasteful *before* a human approves the contracts.  Two severities:
 
-    ERROR   -- DONE-impossibility: the contract cannot be executed or its
-               evidence can never be produced (missing/malformed ``dod``,
-               duplicate ``dod.id`` within or across contracts, a broken
-               ``scope`` fence, a non-contract in the selected set);
+    ERROR   -- DONE-impossibility or mandate-impossibility: the contract cannot
+               be executed or its evidence can never be produced (missing/
+               malformed ``dod``, duplicate ``dod.id`` within or across
+               contracts, a broken ``scope`` fence, a non-contract in the
+               selected set), or an approval conflict that would make the
+               mandate unusable (a ``deny``-shadow against a valid approval in
+               either direction, a DoD id already backed by another spec's
+               evidence);
     WARNING -- write-impossibility or waste: no/empty ``scope`` mandate (the
-               gate stays closed, GOV-1), overlapping write zones (W1), heavy
-               commands duplicated across contracts (W2), non-canonical command
-               forms (W3).
+               gate stays closed, GOV-1), overlapping write zones (W1, or
+               ``allow``/``allow`` with a valid approval), heavy commands
+               duplicated across contracts (W2), non-canonical command forms
+               (W3), an invalid ``ARCH.md`` ``kit-policy`` (safe defaults apply).
+
+Conflicts are compared only with *valid approvals* (active contracts whose
+recorded sha256 matches the current bytes); drafts and stale records never
+participate.  ``--approvals-dir`` selects the store for tests and mirrors the
+env fallback ``OPENCODE_APPROVALS_DIR``.
 
 The tool is strictly READ-ONLY: nothing is written to disk and no ``dod``
 command is ever executed.  Findings go to stdout; facts travel via ``--json``
@@ -34,6 +44,7 @@ error.  ``--quiet`` suppresses the report only when there is no ERROR.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -46,12 +57,15 @@ SPEC_REL = spec_scope.SPEC_REL
 
 USAGE = """Usage:
     spec-preflight [<path-inside-project>] [--spec <slug|path>] [--json]
-                   [--quiet] [--all-owners] [--help]
+                   [--quiet] [--all-owners] [--approvals-dir PATH] [--help]
 
-Pre-approval consistency lint: ERRORs are DONE-impossibility (broken/missing
-dod, duplicate dod ids, broken scope form), WARNINGs are write-impossibility or
-waste (no scope mandate, overlapping owners, duplicated heavy commands,
-non-canonical command forms). Read-only: nothing is written, nothing is run.
+Pre-approval consistency lint: ERRORs are DONE/mandate-impossibility (broken or
+missing dod, duplicate dod ids, broken scope form, a deny-shadow against a valid
+approval, a dod id owned by another spec's evidence), WARNINGs are
+write-impossibility or waste (no scope mandate, overlapping owners, allow/allow
+overlap with a valid approval, duplicated heavy commands, non-canonical command
+forms, an invalid ARCH.md kit-policy). Read-only: nothing is written, nothing
+is run.
 
   <path-inside-project>  project root or any path inside it (default: cwd)
   --spec <slug|path>     lint exactly one contract
@@ -59,6 +73,14 @@ non-canonical command forms). Read-only: nothing is written, nothing is run.
   --quiet                print nothing when there is no ERROR
   --all-owners           report the full file->contracts coverage map (>= 1
                          contract) instead of only the intersections (>= 2)
+  --approvals-dir PATH   approval store to read (env fallback:
+                         OPENCODE_APPROVALS_DIR); default
+                         ~/.local/share/opencode/approvals. Never written.
+
+Check ids: preflight-status, preflight-scope, preflight-dod,
+preflight-dod-duplicate, preflight-canon, preflight-owner,
+preflight-heavy-duplicate, preflight-deny-shadow, preflight-shared-writer,
+preflight-dod-history, preflight-policy.
 """
 
 # Runner wrappers that canon_command cannot reconcile with the bare command:
@@ -69,6 +91,51 @@ _NONCANONICAL_RUNNER_RE = re.compile(r"(?<![A-Za-z0-9_./-])(uv|poetry|pipenv)[ \
 def die(message: str, code: int = 2) -> None:
     print(f"spec-preflight: error: {message}", file=sys.stderr)
     raise SystemExit(code)
+
+
+def resolve_approvals_dir(opt: str | None) -> Path:
+    """Explicit ``--approvals-dir``, then ``OPENCODE_APPROVALS_DIR``, then live."""
+    if opt is not None:
+        return Path(opt).expanduser()
+    env = os.environ.get("OPENCODE_APPROVALS_DIR")
+    if env:
+        return Path(env).expanduser()
+    return spec_scope.APPROVALS_DIR
+
+
+def conflict_message(candidate: str, conflict: spec_scope.Conflict) -> str:
+    """One concrete ERROR/WARNING message for a candidate-vs-approval conflict."""
+    other = Path(conflict.spec).stem if conflict.spec else "?"
+    if conflict.kind == "dod-history":
+        return (
+            f"evidence {conflict.path} already belongs to {conflict.spec}: {candidate} "
+            "declares the same dod id, and bin/dod-run stores evidence flat in "
+            "verify/<id>.json, so it would overwrite another contract's proof and could "
+            "never reach DONE — pick a unique dod id"
+        )
+    if conflict.kind == "shared-writer":
+        return (
+            f"written by both {candidate} and {other} (allow/allow overlap); approval "
+            "is allowed, but keep a single writer or narrow one allow"
+        )
+    if conflict.detail == "existing deny blocks candidate":
+        return (
+            f"approved contract {conflict.spec} denies {conflict.path} via "
+            f"{conflict.pattern!r}, but {candidate} allows it: the global deny shadows "
+            "the candidate write — retire the old contract (`spec-retire`) or narrow "
+            "its deny — non-goals do not belong in deny"
+        )
+    if conflict.detail == "candidate deny blocks existing":
+        return (
+            f"{candidate} denies {conflict.path} via {conflict.pattern!r}, but the "
+            f"approved contract {conflict.spec} allows it: the candidate deny would "
+            "shadow an existing mandate — narrow the candidate deny (deny holds "
+            "guardrails only; non-goals are simply omitted from allow)"
+        )
+    return (
+        f"{conflict.detail}: {conflict.path} matches {conflict.pattern!r} versus "
+        f"{conflict.spec} and the candidate {candidate}"
+    )
 
 
 def resolve_target(arg: str | None) -> Path:
@@ -179,11 +246,27 @@ def check_contracts(
     root: Path,
     contracts: list[Path],
     all_owners: bool,
+    approvals_dir: Path | None = None,
 ) -> tuple[list[dict], list[dict], dict]:
-    """Run E1-E4/W1-W3 over ``contracts``; return (errors, warnings, report)."""
+    """Run E1-E4/W1-W3 plus the conflict/policy checks; return (errors, warnings, report)."""
     errors: list[dict] = []
     warnings: list[dict] = []
     report: dict = {"contracts": [], "owners": [], "heavy_duplicates": []}
+
+    # (W4) the optional project policy: invalid is a WARNING, never a silent
+    # escape (the tool only displays; a destructive caller applies its own
+    # fail-safe default, spec §3.2).
+    try:
+        spec_scope.read_kit_policy(root)
+    except spec_scope.PolicyError as exc:
+        warnings.append(
+            {
+                "file": "ARCH.md",
+                "check": "preflight-policy",
+                "message": f"{exc}; safe defaults apply (retention.default=task for "
+                "display; standing before a retire)",
+            }
+        )
 
     texts: dict[Path, str] = {}
     scopes: dict[Path, spec_scope.Scope | None] = {}
@@ -274,6 +357,39 @@ def check_contracts(
                     }
                 )
 
+    # (E5/W5) approval conflicts against valid approvals (spec §3.6): only
+    # active contracts participate; a broken/missing scope grants nothing and
+    # cannot shadow anything (dod-history is still checked). Drafts and stale
+    # records never participate -- approval_conflicts only reads valid records.
+    shared_writers: list[tuple[Path, spec_scope.Conflict]] = []
+    for spec in contracts:
+        text = texts.get(spec)
+        if text is None:
+            continue
+        if spec_scope.classify(text) != "spec" or not spec_scope.is_active_spec(root, spec):
+            continue
+        for conflict in spec_scope.approval_conflicts(
+            root, spec, scopes.get(spec), approvals_dir
+        ):
+            if conflict.kind == "dod-history":
+                errors.append(
+                    {
+                        "file": conflict.path,
+                        "check": "preflight-dod-history",
+                        "message": conflict_message(spec.stem, conflict),
+                    }
+                )
+            elif conflict.kind == "deny-shadow":
+                errors.append(
+                    {
+                        "file": conflict.path,
+                        "check": "preflight-deny-shadow",
+                        "message": conflict_message(spec.stem, conflict),
+                    }
+                )
+            elif conflict.kind == "shared-writer":
+                shared_writers.append((spec, conflict))
+
     # (E4) duplicate dod ids: within one contract (flat store collision) and
     # across contracts (the flat verify/<id>.json is overwritten, so one of the
     # contracts can never reach DONE).
@@ -319,6 +435,7 @@ def check_contracts(
     # (W1) single-writer map over every tracked file. Only intersections are
     # reported by default; --all-owners widens report.owners to coverage >= 1
     # (the scan itself always covers the whole tracked set).
+    owner_sets: dict[str, frozenset[str]] = {}
     if all_owners or len(contracts) >= 2:
         coverage: dict[str, list[str]] = {}
         for tracked in sorted(spec_scope.tracked_files(root)):
@@ -332,6 +449,7 @@ def check_contracts(
         for path in sorted(coverage):
             owners = coverage[path]
             if len(owners) >= 2:
+                owner_sets[path] = frozenset(owners)
                 warnings.append(
                     {
                         "file": path,
@@ -343,6 +461,27 @@ def check_contracts(
                 )
             if all_owners or len(owners) >= 2:
                 report["owners"].append({"path": path, "contracts": owners})
+
+    # (W5) allow/allow overlaps with a valid approval. Deduplicated with W1:
+    # when preflight-owner already reports the same path and the same pair of
+    # contracts, one message is enough.
+    emitted: set[tuple[str, frozenset[str]]] = set()
+    for spec, conflict in shared_writers:
+        other = Path(conflict.spec).stem if conflict.spec else "?"
+        names = frozenset({spec.stem, other})
+        if owner_sets.get(conflict.path) == names:
+            continue
+        key = (conflict.path, names)
+        if key in emitted:
+            continue
+        emitted.add(key)
+        warnings.append(
+            {
+                "file": conflict.path,
+                "check": "preflight-shared-writer",
+                "message": conflict_message(spec.stem, conflict),
+            }
+        )
 
     # (W2) heavy commands duplicated across contracts; execution dedup is
     # wave-run's job, this is the pre-approval visibility.
@@ -428,6 +567,7 @@ def main(argv: list[str]) -> int:
     all_owners = False
     path_arg: str | None = None
     spec_arg: str | None = None
+    approvals_arg: str | None = None
     index = 0
     while index < len(args):
         arg = args[index]
@@ -437,6 +577,15 @@ def main(argv: list[str]) -> int:
             quiet = True
         elif arg == "--all-owners":
             all_owners = True
+        elif arg == "--approvals-dir":
+            index += 1
+            if index >= len(args):
+                die("--approvals-dir requires a value")
+            approvals_arg = args[index]
+        elif arg.startswith("--approvals-dir="):
+            approvals_arg = arg.split("=", 1)[1]
+            if not approvals_arg:
+                die("--approvals-dir requires a value")
         elif arg == "--spec":
             index += 1
             if index >= len(args):
@@ -465,7 +614,10 @@ def main(argv: list[str]) -> int:
     else:
         contracts = spec_scope.active_specs(root)
 
-    errors, warnings, report = check_contracts(root, contracts, all_owners)
+    approvals_dir = resolve_approvals_dir(approvals_arg)
+    errors, warnings, report = check_contracts(
+        root, contracts, all_owners, approvals_dir
+    )
     return emit(root, errors, warnings, report, as_json, quiet)
 
 

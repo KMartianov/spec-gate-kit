@@ -45,31 +45,34 @@
 |---|---|---|
 | `config/plugins/spec-gate.ts` | 1291 | Сам гейт: `tool.execute.before`, allow/block, аудит-JSONL |
 | `config/plugins/__tests__/spec-gate.test.ts` | 714 | Тесты гейта (`node --test`), включая fail-closed разбор путей |
-| `config/bin/spec-approve` | 616 | Одобрение контракта человеком: флип статуса → штамп → `sha256` пост-флип байтов |
+| `config/bin/spec-approve` | 753 | Одобрение контракта человеком: флип статуса → штамп → `sha256`; conflict-чек против valid approvals |
 | `config/bin/spec-revoke` | 388 | Отзыв одобрения (ревертит статус; удаляет записи только отозванных спек) |
-| `config/bin/spec-status` | 460 | Производное состояние `INTAKE → … → DONE`, read-only, multi-spec, `--json` |
-| `config/bin/spec-new` | 261 | Скаффолд проекта: спека, Diátaxis-дерево, `docs/adr/`, README, `.gitignore`, `git init` |
+| `config/bin/spec-status` | 791 | `INTAKE → … → DONE`, read-only, multi-spec, `--json`, `--brief/--aging` |
+| `config/bin/spec-retire` | 335 | `DONE → archive/**` без удаления; agent `--done`, human `--force`/standing |
+| `config/bin/spec-new` | 261 | Скаффолд проекта: спека, `.slim/drafts/`, Diátaxis-дерево, `docs/adr/`, README, `.gitignore`, `git init` |
 | `config/bin/dod-run` | 568 | Исполнение `dod`-чеков → `verify/<id>.json` (evidence v2: `spec_sha256`, `git_head`, `tree_dirty`, `tail`) |
 | `config/bin/docs-lint` | 474 | Линт контрактов: статус, `scope`, ADR-ссылки, коллизии `dod.id` |
-| `config/bin/spec-preflight` | 473 | Read-only pre-approval линт (консенсус по `scope`/командам), ничего не пишет |
+| `config/bin/spec-preflight` | 625 | Read-only pre-approval линт: deny-shadow, dod-history, policy, heavy-дубли |
 | `config/bin/wave-run` | 522 | Волна по контрактам; `--dry-run` по умолчанию, `--execute` → делегирует `dod-run` |
 | `config/bin/gate-off`, `config/bin/gate-on` | 93 / 87 | Локальный escape hatch (`<root>/.slim/GATE-OFF`) — только человеку |
-| `config/bin/spec_scope.py` | 911 | Общий разбор `scope`-фенса и glob-матчинг (импортируется CLI) |
+| `config/bin/spec_scope.py` | 1331 | `scope`/glob, policy/retention, `approval_conflicts`, `contract_state` |
 | `config/tools/gov/check_portability.py` | 746 | Исполняемый чекер портируемости: `paths` / `config` / `install` (stdlib) |
 | `config/tools/gov/kit.py` | 477 | CLI managed supply: `build/plan/apply/verify/adopt`, exit 0/1/2/3 |
 | `config/tools/gov/kit_manifest.py` | 1577 | Манифест, классификация, path safety, atomic apply, manifest last |
 | `config/tools/gov/scope_vectors.json` | 32 | Вектор-кейсы glob-семантики `scope` |
 
-**Тесты CLI** — `config/bin/tests/*.py` (15 файлов, 5333 строк):
+**Тесты CLI** — `config/bin/tests/*.py` (16 файлов; число строк не фиксируется):
 `test_audit_verify.py`, `test_docs_lint.py`, `test_dod_run.py`,
 `test_gate_marker.py`, `test_kit_install.py`, `test_kit_manifest.py`,
 `test_portable_paths.py`, `test_scope_parity.py`, `test_spec_approve.py`,
-`test_spec_new.py`, `test_spec_preflight.py`, `test_spec_revoke.py`,
-`test_spec_status.py`, `test_wave_run.py`, `test_wave_run_real_dod.py`.
+`test_spec_new.py`, `test_spec_preflight.py`, `test_spec_retire.py`,
+`test_spec_revoke.py`, `test_spec_status.py`, `test_wave_run.py`,
+`test_wave_run_real_dod.py`.
 
 Остальное в `config/`:
-`templates/{spec-template,adr-template,ARCH}.md`, `command/spec-approve.md`
-(слэш-команда TUI), `oh-my-opencode-slim/*_append.md` (10 ролей),
+`templates/{spec-template,adr-template,ARCH}.md`,
+`command/{spec-approve,spec-retire}.md` (слэш-команды TUI),
+`oh-my-opencode-slim/*_append.md` (10 ролей),
 `skills/{verification-planning,oh-my-opencode-slim}/SKILL.md`,
 `AGENTS.md` (доктрина), снапшоты `opencode.json`, `oh-my-opencode-slim.json`,
 `cli.json`, `tui.json`, `dcp.jsonc`. Снапшоты и `ARCH.md` — **project-owned**
@@ -85,20 +88,31 @@
   `OPENCODE_SPEC_GATE=off` → read-only allowlist (`read`, `grep`, `glob`, `task`, …)
   → извлечение целей (writer без разбираемых путей блокируется fail-closed) → exempt
   (`~/.config/opencode/**`, approvals/audit, `/tmp/opencode/**`) → `.slim/spec/**`
-  всегда writable → **`docs/**` всегда запрещено** → `.serena/**` → `.slim/GATE-OFF`
-  → мандат: цель покрыта `allow` и не покрыта `deny` активного одобренного контракта,
-  иначе `[SPEC-GATE BLOCKED]`.
+  всегда writable → **`.slim/drafts/**` всегда writable** (черновики, без мандата) →
+  **`docs/**` всегда запрещено** → `.serena/**` → `.slim/GATE-OFF` → мандат: цель
+  покрыта `allow` и не покрыта `deny` активного одобренного контракта, иначе
+  `[SPEC-GATE BLOCKED]`.
 - **`scope`-фенс — единственный мандат.** JSON `{"allow": [...], "deny": [...]}`;
   globs `*`, `?`, `[a-z]`, `**` как целый компонент. Пустой/битый фенс не даёт
-  ничего (fail-closed).
+  ничего (fail-closed). `deny` **глобальный**: он действует и на чужие `allow`;
+  поэтому в `deny` только защитные зоны, а non-goals просто не входят в `allow`.
 - **Классы файлов в `.slim/spec/`.** Токен `roadmap`/`index` ⇒ портфельный индекс
   (мандата не даёт); иной токен ⇒ контракт; нет статус-строки ⇒ `undeclared`.
-  `archive/**` — неактивная зона (retire без удаления), гейт/`spec-status`/`docs-lint`
-  её игнорируют.
+  `archive/**` — неактивная зона (retire без удаления): `spec-retire --done`
+  переносит DONE-контракт туда, approval/evidence остаются, мандат исчезает.
 - **Одобрение — только человек.** `spec-approve` флипает статусную строку в
   `approved`, ставит штамп и хэширует **пост-флип** байты в
   `~/.local/share/opencode/approvals/<sha256(root)[:16]>/<slug>.json`. Любая правка
   спеки меняет хэш и **аннулирует** одобрение. Из сессии — только `/spec-approve`.
+  Approval проверяет конфликты против **валидных** approvals: deny-shadow и
+  `dod-history` — отказ, allow/allow — warning. `--all` пропускает DONE.
+- **Черновики.** `.slim/drafts/**` — agent-writable, gitignored, не нормативная
+  зона; `docs/**` она не открывает. Это замена `/tmp` + `cp`.
+- **Проектная политика.** `ARCH.md` (project-owned) может нести `kit-policy`:
+  `retention.default` = `task|standing`; invalid policy — warning, не тихий обход.
+- **Обзор портфеля.** `spec-status --brief` — одна строка на контракт;
+  `--aging N` добавляет флаги `retire-candidate`, `stale-approval`, `old-draft`,
+  `orphan-evidence`, `orphan-approval`, `shared-writer`, `standing`.
 - **DoD.** Фенс `dod` с `{"checks":[{"id","cmd"}]}`; `dod-run` выполняет чеки
   (destructive-команды отклоняются до запуска, таймаут 900 с ⇒ `exit_code 124`) и
   пишет `verify/<id>.json`.
@@ -108,9 +122,11 @@
 
   $$\text{stale} \;=\; \bigl(\text{ev\_head} \neq \text{HEAD}\bigr) \;\lor\; \text{tree\_dirty}$$
 
-- **Кто что может.** Агентам: `spec-new`, `spec-status`, `dod-run`, `docs-lint`,
+- **Кто что может.** Агентам: `spec-new`, `spec-status` (`--brief`),
+  `spec-retire --done` (DONE/non-standing), `dod-run`, `docs-lint`,
   `spec-preflight`, `wave-run`. Только человеку: `spec-approve`, `spec-revoke`,
-  `gate-off`/`gate-on` и `/spec-approve` в TUI.
+  `spec-retire --force`/standing, `gate-off`/`gate-on`, `/spec-approve` и
+  `/spec-retire` в TUI.
 
 ---
 

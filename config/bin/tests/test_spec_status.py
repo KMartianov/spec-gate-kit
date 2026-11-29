@@ -34,11 +34,13 @@ pytest only.
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -62,8 +64,37 @@ GIT_ENV = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.dev
 # ---------------------------------------------------------------------------
 
 
-def git(root: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True, env=GIT_ENV)
+def git(root: Path, *args: str, env: dict | None = None) -> None:
+    subprocess.run(
+        ["git", "-C", str(root), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env or GIT_ENV,
+    )
+
+
+def commit_all(root: Path, *, when: str | None = None) -> None:
+    """Stage everything and commit; ``when`` pins author+committer dates."""
+    env = dict(GIT_ENV)
+    if when is not None:
+        env["GIT_AUTHOR_DATE"] = when
+        env["GIT_COMMITTER_DATE"] = when
+    git(root, "add", "-A", env=env)
+    git(
+        root,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-q",
+        "-m",
+        "fixture",
+        env=env,
+    )
 
 
 def git_head(root: Path) -> str:
@@ -86,10 +117,14 @@ def write_spec(
     slug: str,
     *,
     status: str = "draft",
+    retention: str | None = None,
     scope: str | None = SCOPE_OK,
     dod_body: str | None = DOD_TWO,
 ) -> Path:
     lines = [f"# spec {slug}", "", f"- **Статус спецификации:** `{status}`", ""]
+    if retention is not None:
+        lines.append(f"- **Retention:** `{retention}`   <!-- task | standing -->")
+        lines.append("")
     if scope is not None:
         lines += ["```scope", scope, "```", ""]
     if dod_body is not None:
@@ -100,37 +135,30 @@ def write_spec(
     return path
 
 
-def make_repo(tmp_path: Path, *, with_spec: bool = True, name: str = "proj") -> Path:
+def make_repo(
+    tmp_path: Path,
+    *,
+    with_spec: bool = True,
+    name: str = "proj",
+    retention: str | None = None,
+) -> Path:
     """A throwaway git repository with one commit and an optional draft spec."""
     root = tmp_path / name
     (root / ".slim" / "spec").mkdir(parents=True)
     (root / "src").mkdir()
     (root / "src" / "common.py").write_text("# common\n", encoding="utf-8")
     if with_spec:
-        write_spec(root, "alpha")
+        write_spec(root, "alpha", retention=retention)
     git(root, "init", "-q")
-    git(root, "add", "-A")
-    git(
-        root,
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.invalid",
-        "-c",
-        "commit.gpgsign=false",
-        "commit",
-        "-q",
-        "-m",
-        "fixture",
-    )
+    commit_all(root)
     return root
 
 
-def approve_fixture(root: Path, home: Path, spec: Path) -> None:
+def approve_fixture(root: Path, home: Path, spec: Path, *, stamp: str = STAMP) -> None:
     """Flip a spec to approved and write its matching hand-crafted record."""
     text = spec.read_text(encoding="utf-8")
     text = text.replace("`draft`", "`approved`", 1)
-    text = text.replace("\n\n```scope", f"\n- **Утверждено:** {STAMP} (human)\n\n```scope", 1)
+    text = text.replace("\n\n```scope", f"\n- **Утверждено:** {stamp} (human)\n\n```scope", 1)
     spec.write_text(text, encoding="utf-8")
 
     record = {
@@ -139,19 +167,23 @@ def approve_fixture(root: Path, home: Path, spec: Path) -> None:
         "spec_sha256": sha_file(spec),
         "task": spec.stem,
         "approved_by": "human",
-        "approved_at": STAMP,
+        "approved_at": stamp,
     }
-    rec_dir = (
+    rec_dir = record_dir(root, home)
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    (rec_dir / f"{spec.stem}.json").write_text(
+        json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def record_dir(root: Path, home: Path) -> Path:
+    return (
         home
         / ".local"
         / "share"
         / "opencode"
         / "approvals"
         / spec_scope.root_hash(root.resolve())
-    )
-    rec_dir.mkdir(parents=True, exist_ok=True)
-    (rec_dir / f"{spec.stem}.json").write_text(
-        json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
 
 
@@ -205,6 +237,44 @@ def report_of(result: subprocess.CompletedProcess[str]) -> dict:
     payload = json.loads(result.stdout)
     assert len(payload) == 1, payload
     return payload[0]
+
+
+def approvals_root(home: Path) -> Path:
+    return home / ".local" / "share" / "opencode" / "approvals"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_live_store(tmp_path_factory, monkeypatch) -> None:
+    """The parent process must never read the live approval store either."""
+    monkeypatch.setattr(
+        spec_scope, "APPROVALS_DIR", tmp_path_factory.mktemp("live-approvals")
+    )
+
+
+def snapshot(base: Path) -> dict[str, str]:
+    """Recursive ``relative path -> sha256`` snapshot (``.git`` internals skipped)."""
+    out: dict[str, str] = {}
+    if not base.exists():
+        return out
+    for path in sorted(base.rglob("*")):
+        if ".git" in path.relative_to(base).parts:
+            continue
+        rel = path.relative_to(base).as_posix()
+        out[rel] = "<dir>" if path.is_dir() else sha_file(path)
+    return out
+
+
+def done_fixture(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """(root, spec, home) whose ``alpha`` contract has reached DONE."""
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+    spec = root / ".slim" / "spec" / "alpha.md"
+    approve_fixture(root, home, spec)
+    head = git_head(root)
+    for check_id in ("a1", "a2"):
+        write_evidence(root, spec, check_id, git_head_value=head)
+    assert spec_scope.contract_state(root, spec, approvals_root(home)) == "DONE"
+    return root, spec, home
 
 
 # ---------------------------------------------------------------------------
@@ -375,3 +445,349 @@ def test_legacy_evidence_without_git_head_is_stale(tmp_path: Path) -> None:
     assert report["state"] == "VERIFY"  # legacy evidence can never reach DONE
     a1 = report["checks"][0]
     assert a1["git_head"] is None and a1["stale"] is True and a1["passing"] is False
+
+
+# ---------------------------------------------------------------------------
+# Default output compatibility (spec §3.5: additive JSON only)
+# ---------------------------------------------------------------------------
+
+REPORT_KEYS = {
+    "state",
+    "spec",
+    "slug",
+    "role",
+    "active",
+    "spec_sha256",
+    "approval_record",
+    "declared",
+    "scope",
+    "worktree",
+    "checks",
+    "derived_at",
+}
+
+
+def test_default_output_and_existing_json_keys_unchanged(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+
+    plain = run(root, home)
+    aged = run(root, home, "--aging-days", "0")
+
+    assert plain.returncode == 0, plain.stderr
+    assert aged.returncode == 0, aged.stderr
+    assert plain.stdout == aged.stdout  # aging only moves flags, never the report
+    assert "Derived state (read-only, no store): SPEC_DESIGN" in plain.stdout
+    for word in ("retention", "flags", "orphans", "age_days"):
+        assert word not in plain.stdout
+
+    report = report_of(run(root, home, "--spec", "alpha", "--json"))
+    assert REPORT_KEYS <= set(report)  # nothing removed
+    assert {"age_days", "retention", "flags", "orphans"} <= set(report)
+    assert report["age_days"] == 0
+    assert report["retention"] == "task"
+    assert report["flags"] == []
+    assert report["orphans"] == {"evidence": [], "approvals": []}
+
+
+# ---------------------------------------------------------------------------
+# --brief: one line per active contract plus the portfolio tail
+# ---------------------------------------------------------------------------
+
+
+def test_brief_portfolio_view(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+    write_spec(root, "beta", scope='{"allow": ["lib/**"], "deny": []}')
+    write_spec(root, "ROADMAP", status="roadmap")
+    (root / ".slim" / "spec" / "notes.md").write_text("# notes\n", encoding="utf-8")
+    commit_all(root)
+
+    spec = root / ".slim" / "spec" / "alpha.md"
+    approve_fixture(root, home, spec)
+    head = git_head(root)
+    for check_id in ("a1", "a2"):
+        write_evidence(root, spec, check_id, git_head_value=head)
+
+    result = run(root, home, "--brief")
+
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert lines[0] == f"root   : {root}"
+    assert lines[1] == f"head   : {head}"
+    assert lines[2] == "dirty  : no"
+    assert (
+        "alpha  DONE  approval=ok  checks=2/2  flags=retire-candidate  retention=task"
+        in lines
+    )
+    assert "beta  SPEC_DESIGN  approval=—  checks=0/2  flags=—  retention=task" in lines
+    assert "index: ROADMAP.md (not a contract)" in lines
+    assert "undeclared: notes.md (no status line)" in lines
+    assert "orphans: evidence=0 approval=0" in lines
+
+
+def test_brief_without_contracts(tmp_path: Path) -> None:
+    root = tmp_path / "empty"
+    (root / ".slim" / "spec").mkdir(parents=True)
+    write_spec(root, "ROADMAP", status="roadmap")
+    (root / ".slim" / "spec" / "notes.md").write_text("# notes\n", encoding="utf-8")
+    git(root, "init", "-q")
+    commit_all(root)
+    home = tmp_path / "home"
+
+    result = run(root, home, "--brief")
+
+    assert result.returncode == 0, result.stderr
+    assert "active contracts: none" in result.stdout
+    assert "index: ROADMAP.md (not a contract)" in result.stdout
+    assert "undeclared: notes.md (no status line)" in result.stdout
+    assert "orphans: evidence=0 approval=0" in result.stdout
+
+
+def test_brief_json_wins(tmp_path: Path) -> None:
+    root, _spec, home = done_fixture(tmp_path)
+
+    payload = json.loads(run(root, home, "--brief", "--json").stdout)
+
+    assert isinstance(payload, list) and len(payload) == 1
+    assert payload[0]["state"] == "DONE"
+
+
+def test_brief_is_read_only(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    before = (snapshot(root), snapshot(home))
+
+    result = run(root, home, "--brief")
+
+    assert result.returncode == 0, result.stderr
+    assert (snapshot(root), snapshot(home)) == before
+
+
+# ---------------------------------------------------------------------------
+# Flags: retire-candidate / standing
+# ---------------------------------------------------------------------------
+
+
+def test_retire_candidate_flag(tmp_path: Path) -> None:
+    root, _spec, home = done_fixture(tmp_path)
+
+    report = report_of(run(root, home, "--spec", "alpha", "--json"))
+
+    assert report["state"] == "DONE"
+    assert report["retention"] == "task"
+    assert "retire-candidate" in report["flags"]
+    assert "standing" not in report["flags"]
+
+
+def test_standing_flag(tmp_path: Path) -> None:
+    root = make_repo(tmp_path, retention="standing")
+    home = tmp_path / "home"
+    spec = root / ".slim" / "spec" / "alpha.md"
+    approve_fixture(root, home, spec)
+    head = git_head(root)
+    for check_id in ("a1", "a2"):
+        write_evidence(root, spec, check_id, git_head_value=head)
+
+    report = report_of(run(root, home, "--spec", "alpha", "--json"))
+
+    assert report["state"] == "DONE"
+    assert report["retention"] == "standing"
+    assert "standing" in report["flags"]
+    assert "retire-candidate" not in report["flags"]
+
+
+# ---------------------------------------------------------------------------
+# Flags: stale-approval and --aging-days
+# ---------------------------------------------------------------------------
+
+
+def test_stale_approval_needs_old_record_and_no_passing_evidence(
+    tmp_path: Path,
+) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+    spec = root / ".slim" / "spec" / "alpha.md"
+    old_stamp = (
+        datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=90)
+    ).isoformat()
+    approve_fixture(root, home, spec, stamp=old_stamp)
+
+    report = report_of(run(root, home, "--spec", "alpha", "--json"))
+    assert report["state"] == "APPROVED"
+    assert "stale-approval" in report["flags"]
+
+    generous = report_of(
+        run(root, home, "--spec", "alpha", "--aging-days", "365", "--json")
+    )
+    assert "stale-approval" not in generous["flags"]
+
+    head = git_head(root)
+    for check_id in ("a1", "a2"):
+        write_evidence(root, spec, check_id, git_head_value=head)
+    done = report_of(run(root, home, "--spec", "alpha", "--json"))
+    assert done["state"] == "DONE"
+    assert "stale-approval" not in done["flags"]
+
+
+# ---------------------------------------------------------------------------
+# Flags: old-draft (git first commit, mtime fallback)
+# ---------------------------------------------------------------------------
+
+
+def test_old_draft_uses_git_first_commit_date(tmp_path: Path) -> None:
+    root = tmp_path / "proj"
+    (root / ".slim" / "spec").mkdir(parents=True)
+    write_spec(root, "alpha")
+    git(root, "init", "-q")
+    when = (
+        datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=90)
+    ).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+    commit_all(root, when=when)
+    home = tmp_path / "home"
+
+    report = report_of(run(root, home, "--spec", "alpha", "--json"))
+
+    assert report["state"] == "SPEC_DESIGN"
+    assert report["declared"] == "draft"
+    assert report["age_days"] is not None and report["age_days"] >= 89
+    assert "old-draft" in report["flags"]
+
+    generous = report_of(
+        run(root, home, "--spec", "alpha", "--aging-days", "365", "--json")
+    )
+    assert "old-draft" not in generous["flags"]
+
+
+def test_old_draft_falls_back_to_mtime(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    spec = write_spec(root, "beta")  # untracked: git log has no commit for it
+    old = time.time() - 90 * 86400
+    os.utime(spec, (old, old))
+    home = tmp_path / "home"
+
+    report = report_of(run(root, home, "--spec", "beta", "--json"))
+
+    assert report["age_days"] is not None and report["age_days"] >= 89
+    assert "old-draft" in report["flags"]
+
+
+def test_aging_days_equals_form_is_accepted(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+
+    result = run(root, home, "--spec", "alpha", "--aging-days=0", "--json")
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)[0]["state"] == "SPEC_DESIGN"
+
+
+@pytest.mark.parametrize("value", ["-1", "abc", "1.5"])
+def test_aging_days_rejects_invalid_values(tmp_path: Path, value: str) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+
+    result = run(root, home, "--brief", "--aging-days", value)
+
+    assert result.returncode == 1
+    assert "--aging-days" in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# Orphans: evidence owned by no dod list and approvals of dead specs
+# ---------------------------------------------------------------------------
+
+
+def test_orphan_evidence_and_approval(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+    spec = root / ".slim" / "spec" / "alpha.md"
+    approve_fixture(root, home, spec)
+    write_evidence(root, spec, "a1", git_head_value=git_head(root))
+
+    ghost = root / "verify" / "ghost.json"
+    ghost.write_text("{}\n", encoding="utf-8")
+    dead_record = record_dir(root, home) / "gone.json"
+    dead_record.write_text(
+        json.dumps(
+            {
+                "root": str(root),
+                "spec": str(root / ".slim" / "spec" / "gone.md"),
+                "spec_sha256": "0" * 64,
+                "task": "gone",
+                "approved_by": "human",
+                "approved_at": STAMP,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    report = report_of(run(root, home, "--spec", "alpha", "--json"))
+
+    assert report["orphans"]["evidence"] == ["verify/ghost.json"]
+    assert report["orphans"]["approvals"] == [str(dead_record)]
+    assert "orphan-evidence" in report["flags"]
+    assert "orphan-approval" in report["flags"]
+
+    brief = run(root, home, "--brief")
+    assert "orphans: evidence=1 approval=1" in brief.stdout
+
+
+def test_evidence_of_an_archived_spec_is_not_orphan(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    archive = root / ".slim" / "spec" / "archive"
+    archive.mkdir(parents=True)
+    (archive / "legacy.md").write_text(
+        "# legacy\n\n- **Статус спецификации:** `approved`\n\n"
+        '```dod\n{"checks": [{"id": "legacy", "cmd": "true"}]}\n```\n',
+        encoding="utf-8",
+    )
+    (root / "verify").mkdir()
+    (root / "verify" / "legacy.json").write_text("{}\n", encoding="utf-8")
+    home = tmp_path / "home"
+
+    report = report_of(run(root, home, "--spec", "alpha", "--json"))
+
+    assert report["orphans"]["evidence"] == []
+    assert "orphan-evidence" not in report["flags"]
+
+
+# ---------------------------------------------------------------------------
+# Flags: shared-writer (a tracked path allow-covered by >= 2 active contracts)
+# ---------------------------------------------------------------------------
+
+
+def test_shared_writer_flag(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)  # alpha allows src/**
+    write_spec(root, "beta", scope='{"allow": ["src/**"], "deny": []}')
+    write_spec(root, "gamma", scope='{"allow": ["lib/**"], "deny": []}')
+    home = tmp_path / "home"
+
+    alpha = report_of(run(root, home, "--spec", "alpha", "--json"))
+    beta = report_of(run(root, home, "--spec", "beta", "--json"))
+    gamma = report_of(run(root, home, "--spec", "gamma", "--json"))
+
+    assert "shared-writer" in alpha["flags"]
+    assert "shared-writer" in beta["flags"]
+    assert "shared-writer" not in gamma["flags"]
+
+
+# ---------------------------------------------------------------------------
+# Non-contract reports keep the additive keys
+# ---------------------------------------------------------------------------
+
+
+def test_non_contract_report_has_additive_keys(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    write_spec(root, "ROADMAP", status="roadmap")
+    home = tmp_path / "home"
+
+    report = report_of(run(root, home, "--spec", "ROADMAP", "--json"))
+
+    assert report["role"] == "index"
+    assert report["state"] is None
+    assert report["retention"] is None
+    assert report["flags"] == []
+    assert set(report["orphans"]) == {"evidence", "approvals"}

@@ -12,7 +12,9 @@
  *   1. `docs/**` is always refused, whatever the approvals, the scopes or the
  *      `.slim/GATE-OFF` marker say (GOV-2).
  *   2. `<root>/.slim/spec/**` is always writable (drafts, archive moves; GOV-6).
- *   3. Otherwise the target must be matched by an `allow` pattern and not by any
+ *   3. `<root>/.slim/drafts/**` is always writable — a non-authoritative scratch
+ *      zone for agent drafts: it needs no approval and grants no mandate.
+ *   4. Otherwise the target must be matched by an `allow` pattern and not by any
  *      `deny` pattern of an *active* spec (directly in `.slim/spec/`, class
  *      `spec`) with a valid approval record (sha256 of the current content).
  *      A spec without a `scope` fence grants nothing (fail-closed).
@@ -24,7 +26,8 @@
  * decide by inspecting the call's file targets. `isWriterByName` is only a
  * fail-closed heuristic for the case where a call exposes no parseable target.
  *
- * Per-root opt-outs (a) `.slim/spec/**` (always writable), (b) `.serena/**`
+ * Per-root opt-outs (a) `.slim/spec/**` and `.slim/drafts/**` (always
+ * writable), (b) `.serena/**`
  * (per-project agent cache), (c) a `.slim/GATE-OFF` marker file (never applies
  * to `docs/**`). Exempt targets (`~/.config/opencode/**`, approvals, audit,
  * `/tmp/opencode/**`) never reach the gate.
@@ -77,6 +80,8 @@ const PLUGIN_ID: string = (() => {
 })()
 const APPROVER = path.join(CONFIG_DIR, "bin", "spec-approve")
 const SPEC_REL = path.join(".slim", "spec")
+/** Non-authoritative scratch zone: always writable, grants no mandate. */
+const DRAFTS_REL = path.join(".slim", "drafts")
 const OFF_MARKER_REL = path.join(".slim", "GATE-OFF")
 const SERENA_REL = ".serena"
 
@@ -233,6 +238,12 @@ function findRoot(target: string): string | null {
 function isSpecPath(root: string, target: string): boolean {
   const specDir = path.join(root, SPEC_REL)
   return target === specDir || target.startsWith(specDir + path.sep)
+}
+
+/** Same shape as `isSpecPath`, one level over: the always-writable drafts zone. */
+function isDraftPath(root: string, target: string): boolean {
+  const draftsDir = path.join(root, DRAFTS_REL)
+  return target === draftsDir || target.startsWith(draftsDir + path.sep)
 }
 
 /** True for the immutable `docs/**` subtree (equality to the base included). */
@@ -699,11 +710,12 @@ interface Decision {
  * Decide one canonical target inside `root`. Preconditions handled by the
  * caller: kill-switch, read-only allowlist, exemptions, `findRoot`.
  *
- * Order is normative and terminal: spec dir -> docs (always) -> serena cache ->
- * GATE-OFF -> mandate of active valid contracts -> block.
+ * Order is normative and terminal: spec dir -> drafts -> docs (always) ->
+ * serena cache -> GATE-OFF -> mandate of active valid contracts -> block.
  */
 function decideTarget(root: string, target: string): Decision {
   if (isSpecPath(root, target)) return { allow: true, reason: "spec-dir", spec: null }
+  if (isDraftPath(root, target)) return { allow: true, reason: "drafts-zone", spec: null }
   if (docsBlocked(root, target)) return { allow: false, reason: "docs-immutable", spec: null }
   if (isUnder(target, path.join(root, SERENA_REL))) {
     return { allow: true, reason: "serena-cache", spec: null }
@@ -770,6 +782,9 @@ function blockGated(root: string, target: string, decision: Decision): string {
     ``,
     `A missing, empty or invalid mandate grants nothing (fail-closed); index files`,
     `(roadmap/index) and undeclared files never carry a mandate.`,
+    ``,
+    `Agent scratch notes belong in ${path.join(root, DRAFTS_REL)}/** — always writable,`,
+    `non-authoritative, and granting no mandate.`,
     `Ask a human to add or fix the scope fence and approve the current spec content:`,
     ``,
     `    ${APPROVER} ${path.join(specDir, "<spec>.md")}`,
@@ -1237,6 +1252,7 @@ export const __test = {
   findRoot,
   isExempt,
   isSpecPath,
+  isDraftPath,
   docsBlocked,
   hasValidApproval,
   approvalScan,
@@ -1272,6 +1288,8 @@ export const __test = {
   glob_match: globMatch,
   glob_source: globSource,
   scope_allows: scopeAllows,
+  is_spec_path: isSpecPath,
+  is_draft_path: isDraftPath,
   docs_blocked: docsBlocked,
   decide_target: decideTarget,
   active_approvals: (root: string) => approvalScan(root).approvals,
@@ -1284,6 +1302,7 @@ export const __test = {
   TMP_DIR,
   APPROVER,
   SPEC_REL,
+  DRAFTS_REL,
   OFF_MARKER_REL,
   SERENA_REL,
   INDEX_TOKENS,

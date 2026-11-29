@@ -66,6 +66,14 @@ def test_scaffold_creates_the_documented_tree(tmp_path: Path) -> None:
     assert (target / ".gitignore").is_file()
     assert (target / "src").exists() is False  # spec-first: no code is emitted
 
+    # The always-writable agent scratch zone exists, is empty, and is gitignored
+    # exactly once by the generated .gitignore.
+    drafts = target / ".slim" / "drafts"
+    assert drafts.is_dir()
+    assert list(drafts.iterdir()) == []
+    gitignore = (target / ".gitignore").read_text(encoding="utf-8")
+    assert gitignore.splitlines().count(".slim/drafts/") == 1
+
     # --no-git must leave the scaffold without a repository (the tests never
     # invoke `git init` themselves, so this is a real absence, not a mock).
     assert not (target / ".git").exists()
@@ -100,3 +108,35 @@ def test_help_exits_0(tmp_path: Path) -> None:
 
     assert result.returncode == 0
     assert "spec-new" in result.stdout
+
+
+def test_force_appends_drafts_entry_to_existing_gitignore(tmp_path: Path) -> None:
+    base = tmp_path / "out"
+    target = base / "demo"
+    target.mkdir(parents=True)
+    (target / "keep.txt").write_text("keep\n", encoding="utf-8")
+    (target / ".gitignore").write_text("*.log\n", encoding="utf-8")
+
+    result = run(tmp_path, "demo", "--base", str(base), "--no-git", "--force")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    text = (target / ".gitignore").read_text(encoding="utf-8")
+    assert text.splitlines().count(".slim/drafts/") == 1
+    assert "*.log" in text  # existing content is preserved
+    assert (target / ".slim" / "drafts").is_dir()
+    assert (target / "keep.txt").read_text(encoding="utf-8") == "keep\n"
+
+
+def test_drafts_gitignore_entry_is_never_duplicated(tmp_path: Path) -> None:
+    base = tmp_path / "out"
+    target = base / "demo"
+    target.mkdir(parents=True)
+    (target / ".gitignore").write_text(".slim/drafts/\n*.log\n.slim/drafts/\n", encoding="utf-8")
+
+    # A second scaffold run over the existing directory (--force keeps files).
+    result = run(tmp_path, "demo", "--base", str(base), "--no-git", "--force")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = (target / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert lines.count(".slim/drafts/") == 1
+    assert "*.log" in lines

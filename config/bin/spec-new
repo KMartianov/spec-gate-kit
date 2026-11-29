@@ -5,12 +5,14 @@ Usage:
     spec-new <name> [--title TITLE] [--base DIR] [--no-git] [--force]
 
 Creates ``<base>/<name>`` (default base ``~/Projects``) containing
-``.slim/spec/<slug>.md`` rendered from the spec template, a Diátaxis/ADR
-``docs/`` tree (``tutorials``, ``how-to``, ``reference``, ``explanation``,
-``adr`` with ``0000-template.md`` and a concrete ``0001-<slug>.md``), a short
-``README.md`` and a Python/C++ ``.gitignore``. Unless ``--no-git`` is given,
-``git init -q`` runs inside the new project. Code writing stays blocked by the
-``spec-gate`` plugin until the human approves the emitted spec.
+``.slim/spec/<slug>.md`` rendered from the spec template, an always-writable
+agent scratch zone ``.slim/drafts/`` (gitignored, never authoritative), a
+Diátaxis/ADR ``docs/`` tree (``tutorials``, ``how-to``, ``reference``,
+``explanation``, ``adr`` with ``0000-template.md`` and a concrete
+``0001-<slug>.md``), a short ``README.md`` and a Python/C++ ``.gitignore``.
+Unless ``--no-git`` is given, ``git init -q`` runs inside the new project. Code
+writing stays blocked by the ``spec-gate`` plugin until the human approves the
+emitted spec.
 """
 
 from __future__ import annotations
@@ -71,7 +73,9 @@ generated spec must be human-approved before code may be written; until then
 spec-gate blocks edits with [SPEC-GATE BLOCKED].
 """
 
-GITIGNORE = """__pycache__/
+GITIGNORE = """# Drafts zone: agent scratch, always writable by spec-gate, never authoritative
+.slim/drafts/
+__pycache__/
 *.py[cod]
 .venv/
 venv/
@@ -88,6 +92,11 @@ compile_commands.json
 .cache/
 .DS_Store
 """
+
+# Always-writable agent scratch zone: the spec-gate plugin allows writes here
+# without an approval and without granting a mandate.
+DRAFTS_DIR_REL = Path(".slim") / "drafts"
+DRAFTS_IGNORE = ".slim/drafts/"
 
 
 def die(message: str, code: int = 1) -> None:
@@ -192,6 +201,31 @@ def write_new(path: Path, content: str, force: bool, created: list[Path]) -> Non
     created.append(path)
 
 
+def ensure_gitignore_entry(path: Path) -> None:
+    """Ensure ``.slim/drafts/`` is listed exactly once (idempotent under --force).
+
+    A freshly written ``.gitignore`` already carries the line; an existing one
+    (kept intact by ``--force``) gets it appended once. Duplicate lines are
+    collapsed, ordinary content is preserved.
+    """
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    lines = text.splitlines()
+    matches = sum(1 for line in lines if line.strip() == DRAFTS_IGNORE)
+    if matches == 1:
+        return
+    kept: list[str] = []
+    kept_once = False
+    for line in lines:
+        if line.strip() == DRAFTS_IGNORE:
+            if kept_once:
+                continue  # collapse duplicates, keep the first
+            kept_once = True
+        kept.append(line)
+    if not kept_once:
+        kept.append(DRAFTS_IGNORE)
+    path.write_text("\n".join(kept) + "\n", encoding="utf-8")
+
+
 def main(argv: list[str]) -> int:
     opts = parse_args(argv)
     name: str = opts["name"]
@@ -222,9 +256,13 @@ def main(argv: list[str]) -> int:
     adr_template_text = ADR_TEMPLATE.read_text(encoding="utf-8")
 
     created: list[Path] = []
+    drafts_dir = target / DRAFTS_DIR_REL
+    drafts_dir.mkdir(parents=True, exist_ok=True)
+    created.append(drafts_dir)
     write_new(spec_path, render_spec(SPEC_TEMPLATE.read_text(encoding="utf-8"), title, slug), force, created)
     write_new(readme_path, render_readme(name, slug, spec_path.resolve()), force, created)
     write_new(gitignore_path, GITIGNORE, force, created)
+    ensure_gitignore_entry(gitignore_path)
     for rel, content in DIATAXIS_READMES.items():
         write_new(target / rel, content, force, created)
     write_new(target / "docs" / "adr" / "0000-template.md", adr_template_text, force, created)
@@ -250,7 +288,7 @@ def main(argv: list[str]) -> int:
         print(path)
     print()
     print("Next steps:")
-    print("  1. Repository structure: docs/{tutorials,how-to,reference,explanation,adr}/, .slim/spec/")
+    print("  1. Repository structure: docs/{tutorials,how-to,reference,explanation,adr}/, .slim/spec/, .slim/drafts/")
     print(f"  2. Fill in the specification: {spec_path}")
     print(f"  3. Approve it as a human: ~/.config/opencode/bin/spec-approve {spec_path}")
     print("  4. Until approved, code edits stay blocked by [SPEC-GATE BLOCKED].")

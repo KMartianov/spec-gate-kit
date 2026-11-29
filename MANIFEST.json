@@ -38,22 +38,29 @@
     "bin/spec-approve": {
       "mode": "0755",
       "pack": "core",
-      "sha256": "fcb1e15a92c2a338f6ca12cd073b9f2549f7202de924e9a222f9dd012589455b",
+      "sha256": "2c530a356e405bfcc7956bc2b3249594ef3f431f8ea75e0aaebf717a084c8aae",
       "source": "config/bin/spec-approve",
       "type": "file"
     },
     "bin/spec-new": {
       "mode": "0755",
       "pack": "core",
-      "sha256": "02aa0c83758da464d365399a7a9452f85841c32718bddee84e7ca6b6d02806e9",
+      "sha256": "17bdd367ae4973fd904ef5dbd68fd3f78cccc86d57569b4c607f58a6bd502478",
       "source": "config/bin/spec-new",
       "type": "file"
     },
     "bin/spec-preflight": {
       "mode": "0755",
       "pack": "core",
-      "sha256": "c902212e2480e8aa8f8d7a705de0d56331b3dc0712b27a253cdf648f17298f2a",
+      "sha256": "dba86a4b2759d81c9caada6816dc065f0e0321521b7158a1296ca6e07af8f3e6",
       "source": "config/bin/spec-preflight",
+      "type": "file"
+    },
+    "bin/spec-retire": {
+      "mode": "0755",
+      "pack": "core",
+      "sha256": "3aa0cd896e0d6e9efc3429b04ea9c6c8b216fc7e2f7713bfd391465ff03ce61a",
+      "source": "config/bin/spec-retire",
       "type": "file"
     },
     "bin/spec-revoke": {
@@ -66,14 +73,14 @@
     "bin/spec-status": {
       "mode": "0755",
       "pack": "core",
-      "sha256": "0917d95856203da60d41f2428b6506199f339d7796497d1154e3fb22d6b15e7f",
+      "sha256": "598ebbf682fd1401e71809d417367ec82a540f73c6ac229c7cf1b6816e1fd6df",
       "source": "config/bin/spec-status",
       "type": "file"
     },
     "bin/spec_scope.py": {
       "mode": "0755",
       "pack": "core",
-      "sha256": "4760008a75c0a20fc3f4be22c2112a19052abfec51b6b4976e2dc35f9de5b2b4",
+      "sha256": "5bd5cb54c1ce849dffed89c475720ea7241e968c6746fc7d9e58090584e29b0f",
       "source": "config/bin/spec_scope.py",
       "type": "file"
     },
@@ -89,6 +96,13 @@
       "pack": "core",
       "sha256": "9f7abba03939ecce05e10aebddca19b1a4a14155fdbdfea4797ef39c6297a3de",
       "source": "config/command/spec-approve.md",
+      "type": "file"
+    },
+    "command/spec-retire.md": {
+      "mode": "0644",
+      "pack": "core",
+      "sha256": "8df9e8d6c31a4d6aa1841f7d85da5196c61a831c4e6148a2377e27ffe704e0fe",
+      "source": "config/command/spec-retire.md",
       "type": "file"
     },
     "oh-my-opencode-slim/council_append.md": {
@@ -150,7 +164,7 @@
     "oh-my-opencode-slim/orchestrator_append.md": {
       "mode": "0644",
       "pack": "agents",
-      "sha256": "b8ce7ffdcb1809559a171d5ee56239ed30633c1fa28b627dd73c845df6dfaa67",
+      "sha256": "cf6424602bf1f6e4144b4126be6d9ca9de4f2445070752e1ffd11550b2af6af7",
       "source": "config/oh-my-opencode-slim/orchestrator_append.md",
       "type": "file"
     },
@@ -164,7 +178,7 @@
     "plugins/spec-gate.ts": {
       "mode": "0644",
       "pack": "core",
-      "sha256": "6248c55f2570a1736794aa72573949033aad3f43c8d317c65ebe266ee7688379",
+      "sha256": "3ef6801e006cbb6514849eb8672d3cb6bc0c68489a71c0015d77d7b3199c263d",
       "source": "config/plugins/spec-gate.ts",
       "type": "file"
     },
@@ -353,7 +367,7 @@
     "templates/spec-template.md": {
       "mode": "0644",
       "pack": "core",
-      "sha256": "89fe101b72eb18473ec9388264e3a2fba79dc218918e037261cf83bea5821d94",
+      "sha256": "980a744b4ff6221e481b54edcb8393dc50f44c533d24f77148d8a819db1e4702",
       "source": "config/templates/spec-template.md",
       "type": "file"
     },
@@ -396,12 +410,12 @@
   "kind": "source",
   "kit": {
     "name": "spec-gate-kit",
-    "version": "0.3.0"
+    "version": "0.4.0"
   },
   "manifest_note": "hashes confirm bytes, not authenticity",
   "schema_version": 1,
   "source": {
-    "commit": "577844413661a556ce6d61995d1d4b9695e06466",
+    "commit": "4b701892ad0e4cb18477511d21ffe01708759d92",
     "dirty": true,
     "kind": "checkout"
   },

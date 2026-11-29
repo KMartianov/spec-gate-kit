@@ -3,7 +3,8 @@
 
 Usage:
     spec-approve [<slug>|<path/to/spec.md>|<dir>] [--all] [--changed] [--list]
-                 [--restamp] [--strict] [--approvals-dir PATH] [--help]
+                 [--include-done] [--restamp] [--strict] [--approvals-dir PATH]
+                 [--help]
 
 A spec is a ``*.md`` file directly in ``<root>/.slim/spec`` whose declared
 status line carries a token outside the reserved ``{roadmap, index}`` set
@@ -16,6 +17,12 @@ the record against the current spec bytes).  Readers match a record by its
 The tool is the only writer of approval records; every write is atomic and
 readback-verified.  Re-approving an unchanged spec rewrites only the record,
 never the spec, so existing ``verify/<id>.json`` evidence (GOV-4) stays valid.
+
+Before flipping, the candidate is compared with every *valid* approval
+(``spec_scope.approval_conflicts``): ``deny`` is global, so a deny-shadow in
+either direction, or a DoD id whose evidence already belongs to another spec,
+refuses the approval with exit 2 and writes nothing.  An ``allow``/``allow``
+overlap is only a warning.
 """
 
 from __future__ import annotations
@@ -35,7 +42,8 @@ SPEC_REL = spec_scope.SPEC_REL
 
 USAGE = """Usage:
     spec-approve [<slug>|<path/to/spec.md>|<dir>] [--all] [--changed] [--list]
-                 [--restamp] [--strict] [--approvals-dir PATH] [--help]
+                 [--include-done] [--restamp] [--strict] [--approvals-dir PATH]
+                 [--help]
 
 Record a human approval of a spec for the spec-gate plugin. Only active
 contracts (``*.md`` directly in ``<root>/.slim/spec``, declared token outside
@@ -51,9 +59,14 @@ Target:
 
 Modes/flags:
   --all             approve every active contract of the current project;
-                    indexes/undeclared are skipped (not a contract)
+                    indexes/undeclared are skipped (not a contract); contracts
+                    whose derived state is DONE are skipped too
   --changed         like --all, but skip specs that already have a valid record
-  --list            print a read-only table; never writes (default with no target)
+  --list            print a read-only table (plus conflicts); never writes
+                    (default with no target)
+  --include-done    in --all/--changed, also process contracts whose derived
+                    state is DONE (skipped by default: DONE is terminal in
+                    practice; retire it with spec-retire, do not re-approve)
   --restamp         on an already-approved spec, rewrite the stamp; WARNING: the
                     evidence for this spec becomes stale (DONE may drop to VERIFY)
   --strict          treat scope/dod problems as refusals (exit 2) instead of warnings
@@ -62,11 +75,22 @@ Modes/flags:
                     OPENCODE_APPROVALS_DIR); default ~/.local/share/opencode/approvals
   -h, --help        show this help
 
+Conflicts:
+  ``deny`` is global: it is checked over every active valid approval before
+  any ``allow``.  Before flipping, the candidate is compared with every valid
+  approval.  A deny-shadow (candidate allow vs. existing deny, or candidate
+  deny vs. existing allow) or a DoD id already backed by another spec's
+  evidence is an ERROR: exit 2, nothing written.  An allow/allow overlap is a
+  warning and does not block.  Fix a hard conflict by retiring the old
+  contract (``spec-retire <old>``) or narrowing its ``deny``; non-goals do not
+  belong in ``deny`` at all.
+
 Exit codes:
   0  success (including --list; nothing refused in --all/--changed)
   1  input/resolution error, or a post-write gate confirmation failed
   2  refused: wrong class (index/undeclared), inactive location (archive),
-     outside .slim/spec, or a --strict scope/dod violation; nothing written
+     outside .slim/spec, an approval conflict, or a --strict scope/dod
+     violation; nothing written
   3  partial success in --all/--changed (some approved, some refused)
 """
 
@@ -87,11 +111,18 @@ class Fatal(Exception):
 
 @dataclass
 class Outcome:
-    kind: str  # "approved" | "unchanged" | "refused"
+    kind: str  # "approved" | "unchanged" | "refused" | "conflict"
     digest: str | None = None
     message: str = ""
     gate: str = "no-approval"  # "allow" | "no-mandate" | "no-approval"
     gate_msg: str = ""
+    conflicts: tuple[spec_scope.Conflict, ...] = ()  # for kind="conflict"
+
+
+CONFLICT_HINT = (
+    "nothing was written; retire the old contract (`spec-retire <old>`) or "
+    "narrow its `deny` patterns, then re-run"
+)
 
 
 def die(message: str, code: int = 1) -> None:
@@ -255,6 +286,128 @@ def mark_approved(text: str, stamp: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Approval conflicts (spec §3.6)
+# ---------------------------------------------------------------------------
+
+
+def describe_conflict(conflict: spec_scope.Conflict) -> str:
+    """One human-readable line: path -> pattern -> other contract."""
+    if conflict.kind == "dod-history":
+        return f"[dod-history] {conflict.path} already belongs to {conflict.spec}"
+    pattern = "-" if conflict.pattern is None else conflict.pattern
+    return (
+        f"[{conflict.kind}] {conflict.path}: pattern {pattern!r} vs "
+        f"{conflict.spec} ({conflict.detail})"
+    )
+
+
+def split_conflicts(
+    conflicts: list[spec_scope.Conflict],
+) -> tuple[list[spec_scope.Conflict], list[spec_scope.Conflict]]:
+    """``(hard, soft)``: errors refuse the approval, warnings only inform."""
+    hard = [conflict for conflict in conflicts if conflict.severity == "error"]
+    soft = [conflict for conflict in conflicts if conflict.severity != "error"]
+    return hard, soft
+
+
+def scan_conflicts(
+    root: Path, spec: Path, text: str, approvals_dir: Path
+) -> tuple[list[spec_scope.Conflict], list[spec_scope.Conflict]]:
+    """Compare the candidate mandate with every valid approval (read-only)."""
+    conflicts = spec_scope.approval_conflicts(
+        root, spec, spec_scope.parse_scope(text), approvals_dir
+    )
+    return split_conflicts(conflicts)
+
+
+def report_hard_conflicts(spec: Path, hard: list[spec_scope.Conflict]) -> None:
+    for conflict in hard:
+        print(f"spec-approve: conflict: {describe_conflict(conflict)}", file=sys.stderr)
+    print(f"spec-approve: refused {spec.stem}: {CONFLICT_HINT}", file=sys.stderr)
+
+
+def _first_match(rel: str, patterns: list[str]) -> str | None:
+    for pattern in patterns:
+        if spec_scope.glob_match(rel, pattern):
+            return pattern
+    return None
+
+
+def pair_conflicts(
+    root: Path,
+    left: Path,
+    left_text: str,
+    right: Path,
+    right_text: str,
+) -> list[spec_scope.Conflict]:
+    """Hard/soft conflicts between two *candidate* contracts in one batch.
+
+    ``approval_conflicts`` compares a candidate with already-valid approvals;
+    a bulk approval also has to prevent two candidates from shadowing each
+    other before the first record is written.
+    """
+    left_scope = spec_scope.parse_scope(left_text)
+    right_scope = spec_scope.parse_scope(right_text)
+    if left_scope is None or right_scope is None:
+        return []
+    conflicts: list[spec_scope.Conflict] = []
+    for rel in spec_scope.tracked_files(root):
+        if rel.startswith(".slim/spec/") or rel.startswith("verify/"):
+            continue
+        left_allow = _first_match(rel, left_scope.allow) is not None
+        right_allow = _first_match(rel, right_scope.allow) is not None
+        left_deny = _first_match(rel, left_scope.deny)
+        right_deny = _first_match(rel, right_scope.deny)
+        if left_allow and right_deny is not None:
+            conflicts.append(
+                spec_scope.Conflict(
+                    kind="deny-shadow",
+                    severity="error",
+                    path=rel,
+                    pattern=right_deny,
+                    spec=str(right),
+                    detail="right deny blocks left",
+                )
+            )
+        if right_allow and left_deny is not None:
+            conflicts.append(
+                spec_scope.Conflict(
+                    kind="deny-shadow",
+                    severity="error",
+                    path=rel,
+                    pattern=left_deny,
+                    spec=str(left),
+                    detail="left deny blocks right",
+                )
+            )
+        if left_allow and right_allow:
+            conflicts.append(
+                spec_scope.Conflict(
+                    kind="shared-writer",
+                    severity="warning",
+                    path=rel,
+                    pattern=None,
+                    spec=str(right),
+                    detail="both candidates allow this path",
+                )
+            )
+    left_ids = set(spec_scope.dod_check_ids(left_text))
+    right_ids = set(spec_scope.dod_check_ids(right_text))
+    for check_id in sorted(left_ids & right_ids):
+        conflicts.append(
+            spec_scope.Conflict(
+                kind="dod-history",
+                severity="error",
+                path=f"verify/{check_id}.json",
+                pattern=None,
+                spec=str(right),
+                detail="both candidates declare the same dod id",
+            )
+        )
+    return conflicts
+
+
+# ---------------------------------------------------------------------------
 # Core approval flow
 # ---------------------------------------------------------------------------
 
@@ -338,6 +491,16 @@ def approve_one(
     for problem in problems:
         warn(problem)
 
+    # Approval conflicts (spec §3.6): a deny-shadow or a dod-history clash
+    # refuses the approval; an allow/allow overlap only warns.
+    hard, soft = split_conflicts(
+        spec_scope.approval_conflicts(root, spec, report.scope, approvals_dir)
+    )
+    if hard:
+        return Outcome("conflict", message=CONFLICT_HINT, conflicts=tuple(hard))
+    for conflict in soft:
+        warn(f"allow/allow overlap (not blocking): {describe_conflict(conflict)}")
+
     # Approval semantics: flip-before-hash, never re-write an already-approved spec.
     already = spec_scope.declared_token(text) == "approved" and bool(
         APPROVED_LINE_RE.search(text)
@@ -393,6 +556,7 @@ def approval_status(root: Path, spec: Path, approvals_dir: Path) -> str:
 
 
 def run_list(root: Path, specs: list[Path], approvals_dir: Path) -> int:
+    hard_total = 0
     for spec in specs:
         try:
             payload = spec.read_bytes()
@@ -426,6 +590,16 @@ def run_list(root: Path, specs: list[Path], approvals_dir: Path) -> int:
         else:
             gate_cell = "no-mandate"
         print(f"{spec.stem}  {kind}  {token}  {approval}  {scope_cell}  {gate_cell}")
+        # A preview must show the conflicts an approval would create.
+        if kind == "spec" and spec_scope.is_active_spec(root, spec):
+            for conflict in spec_scope.approval_conflicts(
+                root, spec, report.scope, approvals_dir
+            ):
+                if conflict.severity == "error":
+                    hard_total += 1
+                print(f"    conflict {conflict.severity}: {describe_conflict(conflict)}")
+    if hard_total:
+        print(f"hint: {CONFLICT_HINT}")
     return 0
 
 
@@ -442,6 +616,13 @@ def run_single(root: Path, spec: Path, opts: dict, approvals_dir: Path) -> int:
         die(exc.message, exc.code)
     if outcome.kind == "refused":
         die(outcome.message, 2)
+    if outcome.kind == "conflict":
+        for conflict in outcome.conflicts:
+            print(
+                f"spec-approve: conflict: {describe_conflict(conflict)}",
+                file=sys.stderr,
+            )
+        die(CONFLICT_HINT, 2)
     assert outcome.digest is not None
     # Never claim success before the post-write gate confirmation succeeded: a
     # failed confirmation prints only the gate error and exits 1.
@@ -457,17 +638,22 @@ def run_single(root: Path, spec: Path, opts: dict, approvals_dir: Path) -> int:
 
 
 def run_bulk(root: Path, opts: dict, approvals_dir: Path) -> int:
-    approved = 0
+    # Selection phase: nothing is written. Contracts whose derived state is
+    # DONE are terminal in practice and are skipped unless --include-done.
+    batch: list[Path] = []
     unchanged = 0
-    refused = 0
+    skipped_done = 0
     for spec in spec_scope.spec_files(root):
-        try:
-            text = spec.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            text = None
+        text = spec_scope.read_text(spec)
         kind = "undeclared" if text is None else spec_scope.classify(text)
         if kind != "spec":
             print(f"skipped {spec.stem} (not a contract)")
+            continue
+        if not opts["include_done"] and spec_scope.contract_state(
+            root, spec, approvals_dir
+        ) == "DONE":
+            print(f"skipped {spec.stem} (DONE; pass --include-done to re-approve)")
+            skipped_done += 1
             continue
         if opts["changed"]:
             _record_path, record = spec_scope.find_valid_approval(root, spec, approvals_dir)
@@ -475,6 +661,54 @@ def run_bulk(root: Path, opts: dict, approvals_dir: Path) -> int:
                 print(f"skipped {spec.stem} (unchanged)")
                 unchanged += 1
                 continue
+        batch.append(spec)
+
+    # Conflict pre-scan: one hard conflict anywhere in the batch approves
+    # nothing at all (spec §3.6). This covers both (a) a candidate against
+    # already-valid approvals and (b) two candidates against each other --
+    # the latter is the actual "approve several at once" failure mode.
+    blocked = False
+    texts: dict[Path, str] = {}
+    for spec in batch:
+        text = spec_scope.read_text(spec)
+        if text is None:
+            continue
+        texts[spec] = text
+        hard, _soft = scan_conflicts(root, spec, text, approvals_dir)
+        if hard:
+            blocked = True
+            report_hard_conflicts(spec, hard)
+
+    for index, left in enumerate(batch):
+        if left not in texts:
+            continue
+        for right in batch[index + 1 :]:
+            if right not in texts:
+                continue
+            pair = pair_conflicts(root, left, texts[left], right, texts[right])
+            hard = [item for item in pair if item.severity == "error"]
+            soft = [item for item in pair if item.severity != "error"]
+            for conflict in hard:
+                blocked = True
+                print(
+                    f"spec-approve: conflict: {describe_conflict(conflict)}",
+                    file=sys.stderr,
+                )
+            for conflict in soft:
+                print(
+                    f"spec-approve: warning: {describe_conflict(conflict)}",
+                    file=sys.stderr,
+                )
+    if blocked:
+        print(
+            "spec-approve: aborted: approval conflicts in the batch; nothing was approved",
+            file=sys.stderr,
+        )
+        return 2
+
+    approved = 0
+    refused = 0
+    for spec in batch:
         try:
             outcome = approve_one(
                 root,
@@ -487,7 +721,10 @@ def run_bulk(root: Path, opts: dict, approvals_dir: Path) -> int:
             print(f"refused {spec.stem}: {exc.message}", file=sys.stderr)
             refused += 1
             continue
-        if outcome.kind == "refused":
+        if outcome.kind == "conflict":
+            report_hard_conflicts(spec, list(outcome.conflicts))
+            refused += 1
+        elif outcome.kind == "refused":
             print(f"refused {spec.stem}: {outcome.message}", file=sys.stderr)
             refused += 1
         elif outcome.kind == "unchanged":
@@ -499,7 +736,10 @@ def run_bulk(root: Path, opts: dict, approvals_dir: Path) -> int:
             print(f"approved {spec.stem} (sha256 {outcome.digest[:12]})")
             approved += 1
 
-    print(f"summary: approved {approved}, skipped {unchanged} (unchanged), refused {refused}")
+    print(
+        f"summary: approved {approved}, skipped {unchanged} (unchanged), "
+        f"skipped {skipped_done} (DONE), refused {refused}"
+    )
     if refused == 0:
         return 0
     if approved + unchanged == 0:
@@ -519,6 +759,7 @@ def parse_args(args: list[str]) -> dict:
         "all": False,
         "changed": False,
         "list": False,
+        "include_done": False,
         "restamp": False,
         "strict": False,
         "approvals_dir": None,
@@ -534,6 +775,8 @@ def parse_args(args: list[str]) -> dict:
             opts["changed"] = True
         elif arg == "--list":
             opts["list"] = True
+        elif arg == "--include-done":
+            opts["include_done"] = True
         elif arg == "--restamp":
             opts["restamp"] = True
         elif arg == "--strict":

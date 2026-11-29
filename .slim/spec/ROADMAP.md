@@ -10,13 +10,12 @@
 
 | Slug | Состояние | Назначение |
 |---|---|---|
-| `managed-supply-p0` | draft | Манифест поставки: `inspect / apply / verify / adopt`, managed vs project-owned, manifest last |
+| `lifecycle-conflicts-p0` | draft | `spec-retire --done`, `--brief/--aging`, conflict-check при approval, `.slim/drafts/**`, `ARCH.md` policy |
 
-## Очередь (после managed-supply-p0)
+## Очередь (после lifecycle-conflicts-p0)
 
 | Slug | Назначение |
 |---|---|
-| `lifecycle-conflicts-p0` | `spec-retire --done`, `--brief/--aging`, conflict-check при approval, `.slim/drafts/**` |
 | `freshness-p0` | `scope_sha256` freshness вместо HEAD-rule |
 | `worktree-lanes-p0` | repo-scoped approvals, root-relative spec, content-addressed records, lane-check |
 | `docs-lifecycle-p0` | `docs_profile` из `ARCH.md`, `docs-fresh`, минимальный `spec-new` |
@@ -25,6 +24,7 @@
 
 | Slug | Причина |
 |---|---|
+| `managed-supply-p0` | завершён (HEAD 4b70189); манифест поставки отгружен |
 | `audit-chain-p0` | завершён в 0.2.0; tamper-evident журнал отгружен |
 | `p0-portability-sprint` | завершён в 0.1.0/0.2.0; портируемое ядро выделено |
 | `portable-evidence-paths-p0` | завершён; root-relative evidence и dual-accept отгружены |

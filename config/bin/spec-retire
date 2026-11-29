@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""Retire a finished contract: move it into ``.slim/spec/archive`` (no delete).
+
+Usage:
+    spec-retire <slug|path> [--done] [--in-lane] [--force] [--dry-run] [--json]
+                [--approvals-dir PATH] [--help]
+
+``spec-retire`` is the *terminal transition* of the derived lifecycle: a
+contract that reached ``DONE`` stops being an active mandate by moving out of
+``.slim/spec`` (GOV-6, retire without delete).  The spec bytes are copied
+nowhere: the same file is renamed into ``archive/`` with ``os.replace``, so the
+move is atomic and the project's history (git) keeps the file.  The approval
+record and ``verify/**`` evidence are **never** touched: they simply stop
+mattering, because readers ignore the archive by location (GOV-3).
+
+The tool is a soft guardrail, not an authenticator (ADR-0001): it cannot tell
+an agent from a human.  The doctrine is encoded in the refusals --
+
+* the contract must be derived ``DONE`` (all DoD checks have attested evidence);
+* ``Retention: task`` (header, else ``ARCH.md`` ``kit-policy``, else ``task``);
+* a linked worktree (``.git`` is a file) needs the explicit ``--in-lane``.
+
+``--done`` is the agent-facing acknowledgement: it changes nothing, it only
+documents that the caller saw the DONE state -- a non-DONE contract is still
+refused.  ``--force`` is the human override (non-DONE and/or ``standing``).
+
+Exit codes (spec §3.4):
+    0  success, including ``--dry-run``
+    1  input/IO error (unknown target, unreadable spec, failed move)
+    2  refused: not a contract, not DONE, ``standing``, linked worktree,
+       archive collision -- nothing written
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # the only filesystem write is the move itself
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import spec_scope  # noqa: E402  (shared governance semantics)
+
+SPEC_REL = spec_scope.SPEC_REL
+ARCHIVE_REL = SPEC_REL / "archive"
+
+USAGE = """Usage:
+    spec-retire <slug|path> [--done] [--in-lane] [--force] [--dry-run] [--json]
+                [--approvals-dir PATH] [--help]
+
+Archive a finished contract: move ``<root>/.slim/spec/<slug>.md`` to
+``<root>/.slim/spec/archive/<slug>.md``. Nothing is deleted; approval records
+and ``verify/**`` evidence stay untouched and simply stop granting (GOV-6).
+
+Target:
+  <slug>            a spec slug; resolved as cwd/<slug>, cwd/.slim/spec/<slug>,
+                    cwd/.slim/spec/<slug>.md, then up the ancestor chain
+  <path/to.md>      a spec file path (absolute or relative to cwd)
+
+Refusals (exit 2, nothing written):
+  * not an active contract (index, undeclared, archive/**, outside .slim/spec);
+  * the derived state is not DONE (``--done`` does not bypass this);
+  * effective retention is ``standing`` (header, else ARCH.md kit-policy);
+  * ``<root>/.git`` is a file (linked worktree) without ``--in-lane``;
+  * ``archive/<slug>.md`` already exists (never overwrite).
+
+Flags:
+  --done            explicit agent acknowledgement; the state must still be DONE
+  --in-lane         allow retiring inside a linked worktree (``.git`` is a file)
+  --force           human-only override: allows non-DONE and ``standing``
+  --dry-run         print state/retention/from/to and write nothing
+  --json            print one object {slug,state,retention,from,to,moved}
+  --approvals-dir PATH
+                    approvals store used to derive the state (env fallback:
+                    OPENCODE_APPROVALS_DIR); default ~/.local/share/opencode/approvals
+  -h, --help        show this help
+"""
+
+
+def die(message: str, code: int = 1) -> None:
+    print(f"spec-retire: error: {message}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def warn(message: str) -> None:
+    print(f"spec-retire: warning: {message}", file=sys.stderr)
+
+
+# ---------------------------------------------------------------------------
+# Resolution
+# ---------------------------------------------------------------------------
+
+
+def resolve_target(arg: str) -> Path:
+    """Resolve the positional argument, or die listing the available slugs."""
+    cwd = Path.cwd()
+    raw = Path(arg).expanduser()
+    md = Path(arg + ".md")
+    candidates: list[Path] = [
+        raw if raw.is_absolute() else cwd / raw,
+        cwd / SPEC_REL / raw,
+        cwd / SPEC_REL / md,
+    ]
+    for ancestor in (cwd, *cwd.parents):
+        candidates.append(ancestor / SPEC_REL / raw)
+        candidates.append(ancestor / SPEC_REL / md)
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate.resolve()
+    root = spec_scope.find_root(cwd)
+    slugs = [p.stem for p in spec_scope.spec_files(root)] if root is not None else []
+    available = ", ".join(slugs) if slugs else "none"
+    die(f"no spec matches {arg!r}; available slugs: {available}")
+    raise AssertionError("unreachable")  # die() raises
+
+
+def resolve_approvals_dir(opt: str | None) -> Path:
+    if opt is not None:
+        return Path(opt).expanduser()
+    env = os.environ.get("OPENCODE_APPROVALS_DIR")
+    if env:
+        return Path(env).expanduser()
+    return spec_scope.APPROVALS_DIR
+
+
+# ---------------------------------------------------------------------------
+# Retirement
+# ---------------------------------------------------------------------------
+
+
+def refusal_for(
+    root: Path, spec: Path, text: str, opts: dict, approvals_dir: Path
+) -> tuple[str | None, str, str]:
+    """``(refusal, state, retention)`` for one candidate; refusal None = allowed."""
+    kind = spec_scope.classify(text)
+    if kind == "index":
+        return (
+            f"{spec.name} is an index (roadmap/index token), not a contract; "
+            "an index has no lifecycle to retire (GOV-7)",
+            "",
+            "",
+        )
+    if kind == "undeclared":
+        return (
+            f"{spec.name} has no parseable 'Статус спецификации' line (undeclared); "
+            "fail-closed (GOV-7)",
+            "",
+            "",
+        )
+    if not spec_scope.is_active_spec(root, spec):
+        return (
+            f"{spec} is not an active contract (.slim/spec/archive/** or outside "
+            f"{spec_scope.spec_dir(root)}); nothing to retire (GOV-3/GOV-6)",
+            "",
+            "",
+        )
+
+    state = spec_scope.contract_state(root, spec, approvals_dir)
+    if state != "DONE" and not opts["force"]:
+        suffix = " (--done does not bypass DONE)" if opts["done"] else ""
+        return (
+            f"{spec.name} is {state}, not DONE; retire requires a finished contract"
+            f"{suffix}. --force is a human-only override",
+            state,
+            "",
+        )
+
+    problem = spec_scope.retention_problem(text)
+    if problem is not None:
+        warn(f"{problem}; treating retention as 'standing' (fail-safe)")
+    try:
+        spec_scope.read_kit_policy(root)
+    except spec_scope.PolicyError as exc:
+        warn(f"{exc}; the policy default is unusable, 'standing' is the safe fallback")
+    retention = spec_scope.retention_for(root, text, on_policy_error="standing")
+    if retention == "standing" and not opts["force"]:
+        return (
+            f"{spec.name}: Retention: standing; retiring a standing contract is a "
+            "human decision (--force is human-only)",
+            state,
+            retention,
+        )
+
+    if (root / ".git").is_file() and not opts["in_lane"]:
+        return (
+            f"{root} is a linked worktree (.git is a file); pass --in-lane to "
+            "retire a contract in a lane",
+            state,
+            retention,
+        )
+
+    return None, state, retention
+
+
+def payload(slug: str, state: str, retention: str, source: Path, target: Path, moved: bool) -> dict:
+    return {
+        "slug": slug,
+        "state": state,
+        "retention": retention,
+        "from": str(source),
+        "to": str(target),
+        "moved": moved,
+    }
+
+
+def render_human(record: dict, *, dry_run: bool) -> None:
+    verb = "would retire" if dry_run else "retired"
+    print(
+        f"{verb} {record['slug']}  "
+        f"(state={record['state']}, retention={record['retention']})"
+    )
+    print(f"  from: {record['from']}")
+    print(f"  to  : {record['to']}")
+    if dry_run:
+        print("  dry run: nothing written")
+
+
+def retire(root: Path, spec: Path, text: str, opts: dict, approvals_dir: Path) -> int:
+    refusal, state, retention = refusal_for(root, spec, text, opts, approvals_dir)
+    if refusal is not None:
+        die(refusal, 2)
+
+    slug = spec.stem
+    target = root / ARCHIVE_REL / f"{slug}.md"
+    if target.exists():
+        die(
+            f"archive target already exists: {target}; refusing to overwrite "
+            "(resolve the duplicate by hand)",
+            2,
+        )
+
+    if opts["dry_run"]:
+        record = payload(slug, state, retention, spec, target, moved=False)
+        if opts["json"]:
+            print(json.dumps(record, ensure_ascii=False, indent=2))
+        else:
+            render_human(record, dry_run=True)
+        return 0
+
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(spec, target)
+    except OSError as exc:
+        die(f"cannot move {spec} -> {target}: {exc}", 1)
+
+    record = payload(slug, state, retention, spec, target, moved=True)
+    if opts["json"]:
+        print(json.dumps(record, ensure_ascii=False, indent=2))
+    else:
+        render_human(record, dry_run=False)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+
+def parse_args(args: list[str]) -> dict:
+    opts: dict = {
+        "help": False,
+        "positional": None,
+        "done": False,
+        "in_lane": False,
+        "force": False,
+        "dry_run": False,
+        "json": False,
+        "approvals_dir": None,
+    }
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg in ("-h", "--help"):
+            opts["help"] = True
+        elif arg == "--done":
+            opts["done"] = True
+        elif arg == "--in-lane":
+            opts["in_lane"] = True
+        elif arg == "--force":
+            opts["force"] = True
+        elif arg == "--dry-run":
+            opts["dry_run"] = True
+        elif arg == "--json":
+            opts["json"] = True
+        elif arg == "--approvals-dir":
+            index += 1
+            if index >= len(args):
+                die("--approvals-dir requires a value")
+            opts["approvals_dir"] = args[index]
+        elif arg.startswith("--approvals-dir="):
+            opts["approvals_dir"] = arg.split("=", 1)[1]
+        elif arg.startswith("-") and arg != "-":
+            die(f"unknown option: {arg}")
+        elif opts["positional"] is None:
+            opts["positional"] = arg
+        else:
+            die(f"unexpected argument: {arg}")
+        index += 1
+    return opts
+
+
+def _main(argv: list[str]) -> int:
+    opts = parse_args(argv[1:])
+    if opts["help"]:
+        print(USAGE, end="")
+        return 0
+    if opts["positional"] is None:
+        die("a spec target is required (try --help)")
+
+    approvals_dir = resolve_approvals_dir(opts["approvals_dir"])
+    hit = resolve_target(opts["positional"])
+    if hit.is_dir():
+        die(f"{hit} is a directory; spec-retire needs exactly one spec file")
+    root = spec_scope.find_root(hit)
+    if root is None:
+        die(
+            f"no project root containing {SPEC_REL} at or above {hit}; only active "
+            "contracts can be retired (GOV-3)",
+            2,
+        )
+    root = root.resolve()
+
+    text = spec_scope.read_text(hit)
+    if text is None:
+        die(f"cannot read spec {hit} as UTF-8 text")
+    return retire(root, hit, text, opts, approvals_dir)
+
+
+def main(argv: list[str]) -> int:
+    return _main(argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

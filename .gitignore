@@ -6,6 +6,9 @@ __pycache__/
 # Serena MCP agent cache
 .serena/
 
+# Drafts zone: always writable by spec-gate, never authoritative, not committed
+.slim/drafts/
+
 # Installed kit manifest / local supply state (per target)
 .spec-gate-kit/
 

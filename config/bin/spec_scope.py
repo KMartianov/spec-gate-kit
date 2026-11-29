@@ -30,6 +30,14 @@ Extra helpers used by the tools and the harness: ``scope_report``,
 (shell-string canonicalisation for duplicate detection), ``command_kind`` and
 ``is_heavy_command`` (command classification for the preflight/wave tools).
 
+Lifecycle/conflict helpers (spec §3.2, §3.3, §3.6): ``read_kit_policy`` and
+``PolicyError`` (project policy from the ``kit-policy`` fence of ``ARCH.md``),
+``retention_for`` and ``retention_problem`` (the spec's ``Retention`` header),
+``Conflict`` and ``approval_conflicts`` (candidate vs *valid* approvals:
+deny-shadow, shared-writer, dod-history) and ``contract_state`` (the derived
+``INTAKE/SPEC_DESIGN/APPROVED/VERIFY/DONE`` state, mirroring ``bin/spec-status``
+without shelling out).
+
 Filesystem helpers shared by the CLI writers: ``find_root`` (nearest project
 root), ``slugify`` (a spec's stable slug) and ``atomic_write`` (same-directory
 temp + ``os.replace``).
@@ -756,6 +764,409 @@ def dod_check_ids(text: str) -> list[str]:
     return ids
 
 
+# ---------------------------------------------------------------------------
+# Project policy: ARCH.md ``kit-policy`` (spec §3.2)
+# ---------------------------------------------------------------------------
+
+#: Info string of the one fenced block ``ARCH.md`` may carry for the kit.
+POLICY_FENCE = "kit-policy"
+
+#: The only two meaningful retention values (spec §3.3).
+RETENTION_VALUES = ("task", "standing")
+
+#: ``- **Retention:** `task``` header line; the key is case-insensitive, the
+#: value is not (``Task`` is invalid and fails safe to ``standing``).
+_RETENTION_RE = re.compile(
+    r"^[ \t]*-[ \t]*\*\*retention:\*\*[ \t]*(.*)$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+class PolicyError(ValueError):
+    """Invalid or unreadable ``ARCH.md`` ``kit-policy``.
+
+    The reader never guesses a value: the caller prints a WARNING and applies
+    the safe default of its own domain -- ``standing`` before a retire,
+    ``task`` for display (spec §3.2).
+    """
+
+
+def _policy_defaults() -> dict:
+    """Fresh copy of the documented defaults (never a shared mutable value)."""
+    return {"retention": {"default": "task"}}
+
+
+def read_kit_policy(root: Path) -> dict:
+    """The project's ``kit-policy`` object, or the documented defaults.
+
+    ``<root>/ARCH.md`` is project-owned and optional: a missing file or a
+    missing ``kit-policy`` fence yields ``{"retention": {"default": "task"}}``.
+    The first fence whose info string is exactly ``kit-policy`` is parsed as
+    JSON.  A missing ``retention``/``retention.default`` is filled with
+    ``"task"``; unknown top-level keys (``delivery``/``lane``/``docs`` and any
+    future ones) are preserved without validation.  Invalid JSON, a non-object
+    body, a non-object ``retention`` or a ``retention.default`` outside
+    :data:`RETENTION_VALUES` raise :class:`PolicyError` with a concrete
+    message -- never a silent coercion.
+    """
+    path = Path(root) / "ARCH.md"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return _policy_defaults()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise PolicyError(f"ARCH.md: cannot read {path}: {exc}") from exc
+    body = parse_fences(text).get(POLICY_FENCE)
+    if body is None:
+        return _policy_defaults()
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise PolicyError(
+            f"ARCH.md: invalid 'kit-policy' JSON at line {exc.lineno} "
+            f"column {exc.colno}: {exc.msg}"
+        ) from exc
+    if not isinstance(data, dict):
+        raise PolicyError(
+            f"ARCH.md: 'kit-policy' body must be a JSON object, got {type(data).__name__}"
+        )
+    errors: list[str] = []
+    retention = data.get("retention")
+    if retention is None:
+        data["retention"] = {"default": "task"}
+    elif not isinstance(retention, dict):
+        errors.append(f"'retention' must be a JSON object, got {type(retention).__name__}")
+    elif retention.get("default") is None:
+        retention["default"] = "task"
+    else:
+        value = retention["default"]
+        if not isinstance(value, str):
+            errors.append(f"'retention.default' must be a string, got {type(value).__name__}")
+        elif value not in RETENTION_VALUES:
+            errors.append(
+                f"'retention.default' must be one of {list(RETENTION_VALUES)}, got {value!r}"
+            )
+    if errors:
+        raise PolicyError("ARCH.md: invalid 'kit-policy': " + "; ".join(errors))
+    return data
+
+
+# ---------------------------------------------------------------------------
+# Spec retention header (spec §3.3)
+# ---------------------------------------------------------------------------
+
+
+def _retention_header(text: str) -> str | None:
+    """Raw value of the ``Retention`` header ("" when empty), None when absent."""
+    match = _RETENTION_RE.search(text)
+    if match is None:
+        return None
+    rest = match.group(1).split("<!--", 1)[0].strip()
+    token = re.match(r"^`([^`]*)`", rest)
+    if token is not None:
+        return token.group(1)
+    return rest.strip().strip("`'\"").strip()
+
+
+def retention_problem(text: str | None) -> str | None:
+    """Why the declared ``Retention`` is unusable, or None when absent/valid."""
+    if text is None:
+        return None
+    raw = _retention_header(text)
+    if raw is None:
+        return None
+    if raw == "":
+        return "empty 'Retention' value (expected `task` or `standing`)"
+    if raw not in RETENTION_VALUES:
+        return f"invalid 'Retention' value {raw!r} (expected exact `task` or `standing`)"
+    return None
+
+
+def retention_for(
+    root: Path,
+    text: str | None,
+    *,
+    on_policy_error: str = "task",
+) -> str:
+    """Effective retention of a spec: header, else ``ARCH.md`` default, else task.
+
+    A declared value wins over the project policy.  A declared but invalid value
+    is fail-safe ``standing`` (retire then needs a human, spec §3.3).  Without a
+    header the policy default applies; an unreadable/invalid ``ARCH.md`` yields
+    ``on_policy_error`` -- ``task`` for display by default, and a destructive
+    caller (``spec-retire``) must pass ``"standing"`` or read the policy itself,
+    because :func:`read_kit_policy` is the only place that raises.
+    """
+    if text is not None:
+        raw = _retention_header(text)
+        if raw is not None:
+            return raw if raw in RETENTION_VALUES else "standing"
+    try:
+        policy = read_kit_policy(root)
+    except PolicyError:
+        return on_policy_error
+    return policy["retention"]["default"]
+
+
+# ---------------------------------------------------------------------------
+# Approval conflicts (spec §3.6)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Conflict:
+    """One candidate-vs-approval conflict (spec §3.6).
+
+    ``path`` is the root-relative POSIX file whose mandate collides (for
+    ``dod-history``: the evidence file).  ``pattern`` is the offending glob --
+    the existing contract's deny for ``existing deny blocks candidate``, the
+    candidate's otherwise.  ``spec`` names the *other* contract.
+    """
+
+    kind: str
+    severity: str
+    path: str
+    pattern: str | None = None
+    spec: str = ""
+    detail: str = ""
+
+
+def _first_match(patterns: tuple[str, ...], rel: str) -> str | None:
+    """First pattern of ``patterns`` matching ``rel`` (declaration order)."""
+    for pattern in patterns:
+        if glob_match(rel, pattern):
+            return pattern
+    return None
+
+
+def _conflict_exempt(rel: str) -> bool:
+    """``.slim/spec/**`` and ``verify/**`` never create a mandate conflict."""
+    spec_prefix = SPEC_REL.as_posix()
+    verify_prefix = VERIFY_REL.as_posix()
+    return (
+        rel == spec_prefix
+        or rel.startswith(spec_prefix + "/")
+        or rel == verify_prefix
+        or rel.startswith(verify_prefix + "/")
+    )
+
+
+def approval_conflicts(
+    root: Path,
+    candidate_spec: Path,
+    candidate_scope: Scope | None,
+    approvals_dir: Path | None = None,
+) -> list[Conflict]:
+    """Conflicts a candidate mandate would create against valid approvals.
+
+    Only *valid approvals* participate (``approved_scopes``: active contracts
+    whose recorded digest matches the current bytes); draft specs and stale
+    records are ignored, and so is the candidate's own record (re-approval
+    never conflicts with itself).  For every tracked file except
+    ``.slim/spec/**`` and ``verify/**``, per existing contract:
+
+    * candidate ``allow`` and existing ``deny`` -> ``deny-shadow`` / error;
+    * existing ``allow`` and candidate ``deny`` -> ``deny-shadow`` / error;
+    * both allow                                  -> ``shared-writer`` / warning.
+
+    A candidate ``dod`` id whose ``verify/<id>.json`` names *another* spec
+    (active, archived or missing) is a ``dod-history`` / error: the flat
+    evidence store would be overwritten, so the contract could never reach
+    ``DONE``.  Unreadable evidence is ignored.  The result is sorted by
+    ``(severity, kind, path, spec)``, so errors precede warnings and the order
+    is stable across runs.
+    """
+    root = Path(root).resolve()
+    candidate = Path(candidate_spec)
+    try:
+        candidate_resolved = candidate.resolve()
+    except OSError:
+        candidate_resolved = candidate
+    cand_allow = candidate_scope.allow if candidate_scope is not None else ()
+    cand_deny = candidate_scope.deny if candidate_scope is not None else ()
+
+    conflicts: list[Conflict] = []
+    files = [rel for rel in tracked_files(root) if not _conflict_exempt(rel)]
+    for spec, scope in approved_scopes(root, approvals_dir):
+        if scope is None:
+            continue
+        if spec.resolve() == candidate_resolved:
+            continue  # a candidate never conflicts with its own mandate
+        other = spec_rel(root, spec)
+        for rel in files:
+            existing_allow = _first_match(scope.allow, rel)
+            existing_deny = _first_match(scope.deny, rel)
+            candidate_allow = _first_match(cand_allow, rel)
+            candidate_deny = _first_match(cand_deny, rel)
+            if candidate_allow is not None and existing_deny is not None:
+                conflicts.append(
+                    Conflict(
+                        "deny-shadow",
+                        "error",
+                        rel,
+                        existing_deny,
+                        other,
+                        "existing deny blocks candidate",
+                    )
+                )
+            if existing_allow is not None and candidate_deny is not None:
+                conflicts.append(
+                    Conflict(
+                        "deny-shadow",
+                        "error",
+                        rel,
+                        candidate_deny,
+                        other,
+                        "candidate deny blocks existing",
+                    )
+                )
+            if candidate_allow is not None and existing_allow is not None:
+                conflicts.append(
+                    Conflict(
+                        "shared-writer",
+                        "warning",
+                        rel,
+                        candidate_allow,
+                        other,
+                        "both scopes allow the file",
+                    )
+                )
+
+    text = read_text(candidate_resolved)
+    if text is not None:
+        for check_id in dod_check_ids(text):
+            evidence_rel = (VERIFY_REL / f"{check_id}.json").as_posix()
+            evidence = root / evidence_rel
+            if not evidence.is_file():
+                continue
+            try:
+                record = json.loads(evidence.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            if not isinstance(record, dict):
+                continue
+            owner_raw = record.get("spec")
+            if isinstance(owner_raw, str) and owner_raw:
+                owner = norm_spec_path(root, owner_raw)
+                if owner == candidate_resolved:
+                    continue  # the candidate's own evidence
+                owner_name = spec_rel(root, owner)
+            else:
+                owner_name = "unknown"
+            conflicts.append(
+                Conflict(
+                    "dod-history",
+                    "error",
+                    evidence_rel,
+                    None,
+                    owner_name,
+                    f"{evidence_rel} already belongs to {owner_name}",
+                )
+            )
+
+    conflicts.sort(key=lambda conflict: (conflict.severity, conflict.kind, conflict.path, conflict.spec))
+    return conflicts
+
+
+# ---------------------------------------------------------------------------
+# Derived contract state (mirror of bin/spec-status, spec §3.6/§3.5)
+# ---------------------------------------------------------------------------
+
+
+def _evidence_state(
+    root: Path,
+    check_id: str,
+    digest: str,
+    head: str | None,
+) -> tuple[bool, bool]:
+    """``(present, passing)`` of one evidence file under the GOV-4 rule.
+
+    *present* means ``verify/<id>.json`` exists and its ``spec_sha256`` equals
+    the current spec digest.  *passing* additionally needs ``exit_code == 0``,
+    ``git_head == HEAD`` and ``tree_dirty is False``; legacy evidence without
+    ``git_head`` is stale.  Unreadable/malformed JSON is simply not present.
+    """
+    path = root / VERIFY_REL / f"{check_id}.json"
+    if not path.is_file():
+        return False, False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False, False
+    if not isinstance(data, dict):
+        return False, False
+    record_digest = data.get("spec_sha256")
+    if not isinstance(record_digest, str) or record_digest != digest:
+        return False, False
+    exit_code = data.get("exit_code")
+    if not isinstance(exit_code, int) or isinstance(exit_code, bool):
+        exit_code = None
+    evidence_head = data.get("git_head")
+    evidence_dirty = data.get("tree_dirty")
+    passing = (
+        exit_code == 0
+        and isinstance(evidence_head, str)
+        and head is not None
+        and evidence_head == head
+        and evidence_dirty is False
+    )
+    return True, passing
+
+
+def contract_state(root: Path, spec: Path, approvals_dir: Path | None = None) -> str:
+    """Derived lifecycle state of one spec, read-only, without ``spec-status``.
+
+    The derivation mirrors ``bin/spec-status`` exactly (first rule wins):
+
+    $$
+    \\begin{aligned}
+    \\text{spec missing} &\\to \\text{INTAKE} \\\\
+    \\text{index/undeclared/archive} &\\to \\text{INACTIVE} \\\\
+    \\text{no valid approval} &\\to \\text{SPEC\\_DESIGN} \\\\
+    \\text{no dod checks} &\\to \\text{APPROVED} \\\\
+    \\text{every check passing} &\\to \\text{DONE} \\\\
+    \\text{some evidence present} &\\to \\text{VERIFY} \\\\
+    \\text{otherwise} &\\to \\text{APPROVED}
+    \\end{aligned}
+    $$
+
+    ``INACTIVE`` is the caller-facing answer for non-contracts (index,
+    undeclared, ``archive/**``): they have no lifecycle.  DONE requires the
+    attested evidence (exit 0, matching digest, ``git_head == HEAD``,
+    ``tree_dirty`` false), not a clean tree at read time.
+    """
+    root = Path(root).resolve()
+    spec = Path(spec)
+    try:
+        payload = spec.read_bytes()
+        text = payload.decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return "INTAKE"
+    try:
+        resolved = spec.resolve()
+    except OSError:
+        resolved = spec
+    if classify(text) != "spec" or not is_active_spec(root, resolved):
+        return "INACTIVE"
+    record_file, _record = find_valid_approval(root, resolved, approvals_dir)
+    if record_file is None:
+        return "SPEC_DESIGN"
+    check_ids = dod_check_ids(text)
+    if not check_ids:
+        return "APPROVED"
+    digest = sha256_hex(payload)
+    head = git_head(root)
+    present = False
+    passing = True
+    for check_id in check_ids:
+        check_present, check_passing = _evidence_state(root, check_id, digest, head)
+        present = present or check_present
+        passing = passing and check_passing
+    if passing:
+        return "DONE"
+    return "VERIFY" if present else "APPROVED"
+
+
 #: The exhaustive set of ENV prefixes ``canon_command`` may normalise away --
 #: exactly the single-thread throttling variables of the compute policy
 #: (config/AGENTS.md).  Any other ``VAR=value`` prefix is opaque and blocks
@@ -871,16 +1282,22 @@ __all__ = [
     "CANON_ENV",
     "HOME",
     "INDEX_TOKENS",
+    "POLICY_FENCE",
+    "RETENTION_VALUES",
     "SPEC_REL",
     "VERIFY_REL",
+    "Conflict",
+    "PolicyError",
     "Scope",
     "ScopeReport",
     "active_specs",
+    "approval_conflicts",
     "approved_scopes",
     "atomic_write",
     "canon_command",
     "classify",
     "command_kind",
+    "contract_state",
     "declared_token",
     "dod_check_ids",
     "find_root",
@@ -894,7 +1311,10 @@ __all__ = [
     "now_iso",
     "parse_fences",
     "parse_scope",
+    "read_kit_policy",
     "read_text",
+    "retention_for",
+    "retention_problem",
     "root_hash",
     "scope_allows",
     "scope_digest",

@@ -1,0 +1,14 @@
+{
+  "check": "managed-supply-p0-build",
+  "cmd": "python3 config/tools/gov/kit.py build --check",
+  "exit_code": 0,
+  "started_at": "2026-11-29T12:41:18.601074+00:00",
+  "finished_at": "2026-11-29T12:41:18.754761+00:00",
+  "duration_s": 0.154,
+  "spec": ".slim/spec/managed-supply-p0.md",
+  "spec_sha256": "e53aeff33ce33cc1bac8f17f9b27ee18855457f303766678bea9063fa8b6d9fc",
+  "tail": "build --check: clean (/home/asdcxfrt/FolderForSync/Projects/spec-gate-kit/MANIFEST.json)\n",
+  "git_head": "4b701892ad0e4cb18477511d21ffe01708759d92",
+  "tree_dirty": false,
+  "scope_sha256": "2fe5b2c22acbf6a3fa35583476d431c2ba2a60100ab06b1933009d4753e73d76"
+}

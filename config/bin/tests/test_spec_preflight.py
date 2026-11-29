@@ -1,12 +1,15 @@
 """Tests for config/bin/spec-preflight, driving the CLI as a subprocess.
 
 Every fixture lives under ``/tmp/opencode`` (``tempfile.mkdtemp``) and the real
-``~/.local/share/opencode`` store is never touched: spec-preflight is read-only
-and needs no approvals at all.  Tests are stdlib-only apart from pytest.
+``~/.local/share/opencode`` store is never touched: each invocation passes
+``--approvals-dir <fixture>/../approvals`` (spec-preflight is read-only), so an
+empty throwaway store is read.  Approval records for the conflict tests are
+hand-crafted in that store.  Tests are stdlib-only apart from pytest.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -22,6 +25,7 @@ BIN = Path(__file__).resolve().parents[1]
 CLI = BIN / "spec-preflight"
 
 SCOPE_OK = '{"allow": ["src/**"], "deny": []}'
+STAMP = "2026-01-01T00:00:00+00:00"
 
 
 def dod(*checks: tuple[str, str]) -> str:
@@ -56,6 +60,30 @@ def make_project(ws: Path) -> Path:
     return root
 
 
+def approvals_dir(root: Path) -> Path:
+    """The throwaway store next to the fixture project (never the live one)."""
+    return root.parent / "approvals"
+
+
+def write_record(root: Path, spec: Path) -> Path:
+    """A hand-crafted valid approval record for the spec's current bytes."""
+    digest = hashlib.sha256(spec.read_bytes()).hexdigest()
+    root_hash = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:16]
+    rec_dir = approvals_dir(root) / root_hash
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    record = {
+        "root": str(root.resolve()),
+        "spec": spec.relative_to(root.resolve()).as_posix(),
+        "spec_sha256": digest,
+        "task": spec.stem,
+        "approved_by": "human",
+        "approved_at": STAMP,
+    }
+    path = rec_dir / f"{spec.stem}.json"
+    path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
 def write_spec(
     root: Path,
     slug: str,
@@ -79,7 +107,7 @@ def write_spec(
 
 def run(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, str(CLI), *args],
+        [sys.executable, str(CLI), *args, "--approvals-dir", str(approvals_dir(root))],
         cwd=root,
         capture_output=True,
         text=True,
@@ -497,6 +525,11 @@ def test_usage_errors_exit_2(ws: Path) -> None:
 
     assert run(root, "--unknown").returncode == 2
     assert run(root, "--spec").returncode == 2
+    missing_value = subprocess.run(
+        [sys.executable, str(CLI), "--approvals-dir"], capture_output=True, text=True
+    )
+    assert missing_value.returncode == 2
+    assert "requires a value" in missing_value.stderr
     assert run(root, "a", "b").returncode == 2
     assert run(root, str(ws / "nowhere")).returncode == 2
 
@@ -505,3 +538,224 @@ def test_usage_errors_exit_2(ws: Path) -> None:
     missing_root = run(sandbox)
     assert missing_root.returncode == 2
     assert "no project root" in missing_root.stderr
+
+
+# ---------------------------------------------------------------------------
+# Approval conflicts against valid approvals (spec §3.6)
+# ---------------------------------------------------------------------------
+
+
+def test_conflict_candidate_allow_vs_existing_deny(ws: Path) -> None:
+    root = make_project(ws)
+    (root / "config").mkdir()
+    (root / "config" / "app.py").write_text("# config\n", encoding="utf-8")
+    git(root, "add", "-A")
+    old = write_spec(
+        root,
+        "old",
+        status="approved",
+        scope='{"allow": ["lib/**"], "deny": ["config/**"]}',
+        dod_body=dod(("old-check", "true")),
+    )
+    write_spec(
+        root,
+        "new",
+        scope='{"allow": ["config/app.py"], "deny": []}',
+        dod_body=dod(("new-check", "true")),
+    )
+    write_record(root, old)
+
+    result = run(root)
+
+    assert result.returncode == 1, result.stdout
+    payload = report_of(run(root, "--json"))
+    shadows = [e for e in payload["errors"] if e["check"] == "preflight-deny-shadow"]
+    assert len(shadows) == 1
+    assert shadows[0]["file"] == "config/app.py"
+    assert ".slim/spec/old.md" in shadows[0]["message"]
+    assert "config/**" in shadows[0]["message"]
+    assert "spec-retire" in shadows[0]["message"]
+
+
+def test_conflict_candidate_deny_vs_existing_allow(ws: Path) -> None:
+    root = make_project(ws)
+    (root / "config").mkdir()
+    (root / "config" / "app.py").write_text("# config\n", encoding="utf-8")
+    git(root, "add", "-A")
+    old = write_spec(
+        root,
+        "old",
+        status="approved",
+        scope='{"allow": ["config/**"], "deny": []}',
+        dod_body=dod(("old-check", "true")),
+    )
+    write_spec(
+        root,
+        "new",
+        scope='{"allow": ["src/**"], "deny": ["config/**"]}',
+        dod_body=dod(("new-check", "true")),
+    )
+    write_record(root, old)
+
+    payload = report_of(run(root, "--json"))
+
+    shadows = [e for e in payload["errors"] if e["check"] == "preflight-deny-shadow"]
+    assert len(shadows) == 1
+    assert shadows[0]["file"] == "config/app.py"
+    assert "new denies" in shadows[0]["message"]
+    assert "shadow" in shadows[0]["message"]
+
+
+def test_conflicts_compare_valid_approvals_only(ws: Path) -> None:
+    root = make_project(ws)
+    (root / "config").mkdir()
+    (root / "config" / "app.py").write_text("# config\n", encoding="utf-8")
+    git(root, "add", "-A")
+    old = write_spec(
+        root,
+        "old",
+        status="approved",
+        scope='{"allow": ["lib/**"], "deny": ["config/**"]}',
+        dod_body=dod(("old-check", "true")),
+    )
+    write_spec(
+        root,
+        "new",
+        scope='{"allow": ["config/app.py"], "deny": []}',
+        dod_body=dod(("new-check", "true")),
+    )
+
+    # Declared ``approved`` but never recorded: a draft, not a valid approval.
+    payload = report_of(run(root, "--json"))
+    assert [e for e in payload["errors"] if e["check"] == "preflight-deny-shadow"] == []
+    assert run(root).returncode == 0
+
+    # A record for *different* bytes is stale and equally ignored.
+    write_record(root, old)
+    old.write_text(old.read_text(encoding="utf-8") + "\nstale edit\n", encoding="utf-8")
+    payload = report_of(run(root, "--json"))
+    assert [e for e in payload["errors"] if e["check"] == "preflight-deny-shadow"] == []
+    assert run(root).returncode == 0
+
+
+def test_shared_writer_dedupes_with_owner_map(ws: Path) -> None:
+    root = make_project(ws)
+    alpha = write_spec(
+        root,
+        "alpha",
+        status="approved",
+        scope='{"allow": ["src/common.py"], "deny": []}',
+        dod_body=dod(("a1", "true")),
+    )
+    beta = write_spec(
+        root,
+        "beta",
+        status="approved",
+        scope='{"allow": ["src/common.py"], "deny": []}',
+        dod_body=dod(("b1", "true")),
+    )
+    write_record(root, alpha)
+    write_record(root, beta)
+
+    result = run(root)
+
+    assert result.returncode == 0, result.stdout
+    payload = report_of(run(root, "--json"))
+    rows = [w for w in payload["warnings"] if w["file"] == "src/common.py"]
+    assert [row["check"] for row in rows] == ["preflight-owner"]
+
+
+def test_shared_writer_reported_when_owner_map_is_silent(ws: Path) -> None:
+    root = make_project(ws)
+    alpha = write_spec(
+        root,
+        "alpha",
+        status="approved",
+        scope='{"allow": ["src/common.py"], "deny": []}',
+        dod_body=dod(("a1", "true")),
+    )
+    beta = write_spec(
+        root,
+        "beta",
+        status="approved",
+        scope='{"allow": ["src/common.py"], "deny": []}',
+        dod_body=dod(("b1", "true")),
+    )
+    write_record(root, alpha)
+    write_record(root, beta)
+
+    payload = report_of(run(root, "--spec", "beta", "--json"))
+
+    assert [w["check"] for w in payload["warnings"]] == ["preflight-shared-writer"]
+    assert payload["warnings"][0]["file"] == "src/common.py"
+    assert "alpha" in payload["warnings"][0]["message"]
+    assert "beta" in payload["warnings"][0]["message"]
+
+
+def test_conflict_dod_history_is_error(ws: Path) -> None:
+    root = make_project(ws)
+    old = write_spec(
+        root,
+        "old",
+        status="approved",
+        scope='{"allow": ["lib/**"], "deny": []}',
+        dod_body=dod(("old-check", "true")),
+    )
+    write_spec(
+        root,
+        "new",
+        scope='{"allow": ["src/**"], "deny": []}',
+        dod_body=dod(("shared", "true")),
+    )
+    write_record(root, old)
+    verify = root / "verify"
+    verify.mkdir()
+    (verify / "shared.json").write_text(
+        json.dumps({"spec": ".slim/spec/old.md"}), encoding="utf-8"
+    )
+
+    result = run(root)
+
+    assert result.returncode == 1, result.stdout
+    payload = report_of(run(root, "--json"))
+    history = [e for e in payload["errors"] if e["check"] == "preflight-dod-history"]
+    assert len(history) == 1
+    assert history[0]["file"] == "verify/shared.json"
+    assert ".slim/spec/old.md" in history[0]["message"]
+    assert "verify/<id>.json" in history[0]["message"]
+
+
+def test_invalid_policy_is_warning(ws: Path) -> None:
+    root = make_project(ws)
+    write_spec(root, "alpha")
+    (root / "ARCH.md").write_text(
+        '```kit-policy\n{"retention": {"default": "forever"}}\n```\n', encoding="utf-8"
+    )
+
+    result = run(root)
+
+    assert result.returncode == 0, result.stdout
+    payload = report_of(run(root, "--json"))
+    assert [w["check"] for w in payload["warnings"]] == ["preflight-policy"]
+    assert payload["warnings"][0]["file"] == "ARCH.md"
+    assert "retention.default" in payload["warnings"][0]["message"]
+
+
+def test_valid_policy_has_no_warning(ws: Path) -> None:
+    root = make_project(ws)
+    write_spec(root, "alpha")
+    (root / "ARCH.md").write_text(
+        '```kit-policy\n{"retention": {"default": "standing"}}\n```\n', encoding="utf-8"
+    )
+
+    payload = report_of(run(root, "--json"))
+
+    assert payload["warnings"] == []
+
+
+def test_help_mentions_approvals_dir(ws: Path) -> None:
+    result = run(ws, "--help")
+
+    assert result.returncode == 0
+    assert "--approvals-dir" in result.stdout
+    assert "preflight-deny-shadow" in result.stdout

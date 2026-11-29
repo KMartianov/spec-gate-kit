@@ -1,0 +1,14 @@
+{
+  "check": "managed-supply-p0-paths",
+  "cmd": "python3 config/tools/gov/check_portability.py paths",
+  "exit_code": 0,
+  "started_at": "2026-11-29T12:41:19.112902+00:00",
+  "finished_at": "2026-11-29T12:41:19.279008+00:00",
+  "duration_s": 0.166,
+  "spec": ".slim/spec/managed-supply-p0.md",
+  "spec_sha256": "e53aeff33ce33cc1bac8f17f9b27ee18855457f303766678bea9063fa8b6d9fc",
+  "tail": "LL.md:146 [doctrine]\nnote: config/skills/oh-my-opencode-slim/SKILL.md:152 [doctrine]\nnote: config/skills/oh-my-opencode-slim/SKILL.md:169 [doctrine]\nnote: config/skills/oh-my-opencode-slim/SKILL.md:298 [doctrine]\nnote: config/skills/reflect/SKILL.md:87 [doctrine]\nnote: config/templates/spec-template.md:170 [doctrine]\nnote: README.md:10 [doctrine]\nnote: README.md:87 [doctrine]\nnote: README.md:189 [doctrine]\nnote: README.md:207 [doctrine]\nnote: README.md:255 [doctrine]\nnote: verify/audit-chain-p0-docs-lint.json [evidence-inactive]\nnote: verify/audit-chain-p0-pytest.json [evidence-inactive]\nnote: verify/audit-chain-p0-ts.json [evidence-inactive]\nnote: verify/evidence-atomic-p0-docs-lint.json [evidence-inactive]\nnote: verify/evidence-atomic-p0-pytest.json [evidence-inactive]\nnote: verify/gate-parity-p0-docs-lint.json [evidence-inactive]\nnote: verify/gate-parity-p0-pytest.json [evidence-inactive]\nnote: verify/gate-parity-p0-ts.json [evidence-inactive]\nnote: verify/p0-portability-sprint-config.json [evidence-inactive]\nnote: verify/p0-portability-sprint-docs-lint.json [evidence-inactive]\nnote: verify/p0-portability-sprint-install.json [evidence-inactive]\nnote: verify/p0-portability-sprint-paths.json [evidence-inactive]\nnote: verify/p0-portability-sprint-pytest.json [evidence-inactive]\nnote: verify/p0-portability-sprint-ts.json [evidence-inactive]\nnote: verify/portable-evidence-paths-p0-docs-lint.json [evidence-inactive]\nnote: verify/portable-evidence-paths-p0-paths.json [evidence-inactive]\nnote: verify/portable-evidence-paths-p0-pytest.json [evidence-inactive]\nnote: verify/preflight-0-docs-lint.json [evidence-inactive]\nnote: verify/preflight-0-preflight.json [evidence-inactive]\nnote: verify/preflight-0-pytest.json [evidence-inactive]\nnote: verify/preflight-0-spec-status.json [evidence-inactive]\nnote: verify/preflight-0-wave-run.json [evidence-inactive]\ncheck_portability: paths: clean (64 informational note(s): '~/.config/opencode' occurrences and inactive/absent evidence)\n",
+  "git_head": "4b701892ad0e4cb18477511d21ffe01708759d92",
+  "tree_dirty": false,
+  "scope_sha256": "2fe5b2c22acbf6a3fa35583476d431c2ba2a60100ab06b1933009d4753e73d76"
+}

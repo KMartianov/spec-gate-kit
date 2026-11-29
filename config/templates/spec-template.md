@@ -5,6 +5,7 @@
 - **Автор:** orchestrator
 - **Целевая ветка / worktree:** `<branch-or-path>`
 - **Task slug:** `<task_slug>`  (имя файла: `.slim/spec/<task_slug>.md`)
+- **Retention:** `task`   <!-- task | standing: standing ⇒ retire только человеком; task ⇒ агент может `spec-retire --done` после DONE -->
 
 > **Zero-Code Gate.** Пока статус `draft`, разрешена запись только в `.slim/spec/**`.
 > Любая правка кодовой базы до `approved` блокируется плагином `spec-gate`
@@ -28,6 +29,7 @@
 - ...
 
 ### Non-goals (категорически запрещено менять)
+<!-- Non-goals НЕ попадают в deny ограды scope: они просто не включаются в allow (deny — глобальный, только guardrails). -->
 - Подсистема / каталог: ...
 - Файл: ...
 
@@ -85,10 +87,17 @@ Glob-семантика: `*` — любая последовательность
 пустой `allow` — WARNING. Правка спеки (в том числе ограды) меняет хеш и
 **инвалидирует approval** — требуется переодобрение человеком.
 
+`deny` — **только защитные зоны** (guardrails), которые не должен открывать ни
+один контракт: `docs/**`, `config/command/spec-approve.md`, approvals/audit,
+`*.db`. **Non-goals в `deny` не пишутся.** `deny` глобальный: он проверяется по
+всем активным одобренным контрактам до `allow`, поэтому `deny` одного контракта
+заблокировал бы одноимённую зону всем остальным. Non-goals просто **не
+включаются в `allow`** — этого достаточно, зона остаётся вне мандата.
+
 ```scope
 {
   "allow": ["tools/<task_slug>/**"],
-  "deny": ["docs/**", "src/**", "tests/**"]
+  "deny": ["docs/**", "config/command/spec-approve.md", "**/approvals/**", "**/audit/**", "**/*.db"]
 }
 ```
 
