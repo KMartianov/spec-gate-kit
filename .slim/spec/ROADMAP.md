@@ -10,15 +10,14 @@
 
 | Slug | Состояние | Назначение |
 |---|---|---|
-| `gate-integrity-p0` | `draft` (ожидает human approve) | approval truthfulness, trust anchors, logical path, DoD-id, drafts/orphans/state parity |
-| — | — | после неё — `managed-supply-fix-p0`; freshness — только после ADR |
+| — | — | активных контрактов нет; следующий — `managed-supply-fix-p0` (draft ещё не создан) |
 
 ## Очередь
 
 | Slug | Назначение |
 |---|---|
 | `managed-supply-fix-p0` | MS-01/02/03: selection, verify kind, полнота source-манифеста |
-| `freshness-decision` (ADR) | global cert / scope cert / hybrid ancestry; код — только после решения |
+| `freshness-decision` (ADR) | global cert / scope cert / hybrid ancestry; код — только после решения с научным руководителем |
 | `worktree-lanes-p0` | repo-scoped approvals, root-relative spec, namespaced evidence, lane-check |
 | `docs-lifecycle-p0` | `docs_profile` из `ARCH.md`, минимальный `spec-new`, docs-fresh только при потребителе |
 
@@ -26,6 +25,7 @@
 
 | Slug | Причина |
 |---|---|
+| `gate-integrity-p0` | завершён (DoD HEAD 81329c4; fixes b8a8554/10230f5/81329c4); trust anchors, approval truthfulness, logical paths, DoD-id, wave-run/TOCTOU |
 | `lifecycle-conflicts-p0` | завершён (HEAD 3761e99); retire/aging/conflicts/drafts отгружены |
 | `managed-supply-p0` | завершён (HEAD 4b70189); манифест поставки отгружен |
 | `audit-chain-p0` | завершён в 0.2.0; tamper-evident журнал отгружен |

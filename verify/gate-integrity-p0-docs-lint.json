@@ -1,0 +1,14 @@
+{
+  "check": "gate-integrity-p0-docs-lint",
+  "cmd": "python3 config/bin/docs-lint --spec gate-integrity-p0",
+  "exit_code": 0,
+  "started_at": "2026-11-29T18:23:12.143832+00:00",
+  "finished_at": "2026-11-29T18:23:12.252159+00:00",
+  "duration_s": 0.108,
+  "spec": ".slim/spec/gate-integrity-p0.md",
+  "spec_sha256": "36e0b7b2e99b8354a51a1ad06aefb3000e2161010155461445fcd5d2b5c376f0",
+  "tail": "",
+  "git_head": "81329c41167de20d5e3eac0bb33878d5195ea0c8",
+  "tree_dirty": false,
+  "scope_sha256": "7177cf7a499cd89c6e5188be20448c0b842f1a6c52eeab49f24390211e585443"
+}

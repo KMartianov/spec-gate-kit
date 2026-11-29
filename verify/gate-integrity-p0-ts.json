@@ -1,0 +1,14 @@
+{
+  "check": "gate-integrity-p0-ts",
+  "cmd": "node --test config/plugins/__tests__/spec-gate.test.ts",
+  "exit_code": 0,
+  "started_at": "2026-11-29T18:23:09.417695+00:00",
+  "finished_at": "2026-11-29T18:23:11.978185+00:00",
+  "duration_s": 2.56,
+  "spec": ".slim/spec/gate-integrity-p0.md",
+  "spec_sha256": "36e0b7b2e99b8354a51a1ad06aefb3000e2161010155461445fcd5d2b5c376f0",
+  "tail": "ked; reads and non-anchors are not\nok 32 - 32. tool writes to trust anchors are blocked; reads and non-anchors are not\n  ---\n  duration_ms: 6.413769\n  type: 'test'\n  ...\n# Subtest: 33. .slim/GATE-OFF and ARCH.md are human-only even with allow: [\"**\"]\nok 33 - 33. .slim/GATE-OFF and ARCH.md are human-only even with allow: [\"**\"]\n  ---\n  duration_ms: 133.442057\n  type: 'test'\n  ...\n# Subtest: 34. a symlink escaping the project root is blocked as path-escape\nok 34 - 34. a symlink escaping the project root is blocked as path-escape\n  ---\n  duration_ms: 2.361181\n  type: 'test'\n  ...\n# Subtest: 35. a docs symlink alias does not open docs\nok 35 - 35. a docs symlink alias does not open docs\n  ---\n  duration_ms: 1.639515\n  type: 'test'\n  ...\n# Subtest: 36. .slim/drafts symlinked to docs and dangling .slim links fail closed\nok 36 - 36. .slim/drafts symlinked to docs and dangling .slim links fail closed\n  ---\n  duration_ms: 4.482389\n  type: 'test'\n  ...\n# Subtest: 37. .slim/drafts traversal normalizes before any zone exemption\nok 37 - 37. .slim/drafts traversal normalizes before any zone exemption\n  ---\n  duration_ms: 137.984928\n  type: 'test'\n  ...\n# Subtest: 38. resolveTarget keeps logical and canonical views (and canonicalize stays compatible)\nok 38 - 38. resolveTarget keeps logical and canonical views (and canonicalize stays compatible)\n  ---\n  duration_ms: 0.728301\n  type: 'test'\n  ...\n# Subtest: 39. a raw '..' after a symlink resolves against the link target, not lexically\nok 39 - 39. a raw '..' after a symlink resolves against the link target, not lexically\n  ---\n  duration_ms: 131.700435\n  type: 'test'\n  ...\n# Subtest: 40. a symlinked config/data root cannot smuggle writes past the trust anchors (fresh process)\nok 40 - 40. a symlinked config/data root cannot smuggle writes past the trust anchors (fresh process)\n  ---\n  duration_ms: 229.576157\n  type: 'test'\n  ...\n1..40\n# tests 40\n# suites 0\n# pass 40\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 2490.821964\n",
+  "git_head": "81329c41167de20d5e3eac0bb33878d5195ea0c8",
+  "tree_dirty": false,
+  "scope_sha256": "7177cf7a499cd89c6e5188be20448c0b842f1a6c52eeab49f24390211e585443"
+}
