@@ -8,10 +8,29 @@ Usage:
 Only active contracts with a *valid* approval take part (``spec_scope.
 find_valid_approval``); a contract without one is excluded from the plan with a
 WARNING ``wave-unapproved`` -- unapproved work must never be executed.  The
-``cmd`` of every remaining check is canonicalised with
+approval store is the fixed host-local :data:`spec_scope.APPROVALS_DIR`
+(``~/.local/share/opencode/approvals``), passed explicitly and **not** resolved
+through ``OPENCODE_APPROVALS_DIR``, exactly as ``dod-run`` does: a
+caller-selectable store would be a legal bypass of the gate (hand-craft a
+record under ``/tmp/opencode`` with a matching ``spec_sha256`` and a draft spec
+would join the wave).  A draft is never a wave member: it has no record
+(``spec-approve`` writes one only after flipping the status token to
+``approved``), and a contract whose status line does not declare ``approved``
+is excluded as ``wave-draft`` even if a hand-crafted record matches its bytes.
+
+The ``cmd`` of every remaining check is canonicalised with
 ``spec_scope.canon_command`` and grouped by the canonical string; a group is
 one planned run whose representative is the deterministic minimum
 ``(slug, id)``.
+
+``verify/<id>.json`` is a **flat** store shared by every contract, so an id may
+not name two members of one wave: an id declared by more than one planned
+member (WARNING ``wave-duplicate-id``) makes every group holding it *refused*
+-- it is neither executed nor given member evidence, and ``--execute`` exits 1.
+Before every member write the existing file is guarded as well: an
+unparseable record, a record of another spec, or a foreign ``spec_sha256``
+skips that member (``members_skipped``) and leaves the file byte-identical;
+only evidence of the same spec carrying the current digest may be replaced.
 
 By default the wave is a DRY RUN: only the plan is printed and nothing is
 written.  With ``--execute`` the groups run **sequentially** ($H = 1$: never
@@ -27,14 +46,19 @@ gets ``verify/<member-id>.json`` with the run's common fields copied
 provenance keys ``via: "wave-run"``, ``wave_id``, ``canon``, ``executed_cmd``,
 ``executed_spec`` and ``representative_id``.  Members are honest: their command
 was not run verbatim, it is canonically equivalent to the executed one, and the
-provenance fields say so.
+provenance fields say so.  ``spec`` and ``executed_spec`` are root-relative
+POSIX paths (``.slim/spec/<name>.md``), like ``dod-run``'s evidence, so a
+copied or cloned tree keeps reading its own records.
 
-``dod-run`` is resolved on ``$PATH`` first (testability), falling back to the
-sibling of this script (the shipped layout, where ``~/.config/opencode/bin`` is
-deliberately not on ``PATH``).
+``dod-run`` is the sibling shipped next to this script (the installed layout,
+where ``~/.config/opencode/bin`` is deliberately not on ``PATH``); a ``$PATH``
+binary is used only when the sibling is missing, so a stale ``dod-run`` earlier
+on ``PATH`` can never become the execution door by accident.
 
 Exit status: 0 -- the plan is built and (with ``--execute``) every group is
-green; 1 -- at least one group gave a nonzero code; 2 -- usage/resolution error.
+green; 1 -- ``--execute``: at least one group gave a nonzero code, was refused
+(duplicate check id) or could not produce its member evidence; 2 --
+usage/resolution error.
 """
 
 from __future__ import annotations
@@ -68,6 +92,14 @@ nothing is written (--dry-run); --execute runs the groups sequentially through
 `dod-run --spec <owner> --only <representative-id> --timeout <T>` and copies the
 run's evidence to every other group member with `via`/`wave_id`/`canon`/
 `executed_cmd` provenance.
+
+The approval store is the fixed host-local ~/.local/share/opencode/approvals
+(no flag, no OPENCODE_APPROVALS_DIR: an overridable store would bypass the
+gate), and a draft is never a wave member. `verify/` is a flat store, so a
+check id declared by two members refuses every group holding it (no execution,
+no evidence), and an existing member record of another spec or digest is never
+overwritten. `dod-run` is the sibling next to wave-run; $PATH is only a
+fallback.
 
   <path-inside-project>  project root or any path inside it (default: cwd)
   --spec <slug|path>     restrict the wave to this contract (repeatable)
@@ -120,14 +152,23 @@ def resolve_spec(root: Path, arg: str) -> Path:
 
 
 def resolve_dod_run() -> str:
-    """``dod-run`` from PATH when present, else the sibling shipped next to us."""
+    """The ``dod-run`` shipped next to this script; ``$PATH`` only as a fallback.
+
+    The sibling is the installed layout (``<bin>/wave-run`` beside
+    ``<bin>/dod-run``) and the one binary ``wave-run`` is allowed to prefer: a
+    ``dod-run`` earlier on ``$PATH`` may be stale, partial or hostile, and it
+    must not become the execution door by accident.  ``$PATH`` is consulted
+    only when the sibling is missing (e.g. a hand-unpacked script).
+    """
+    sibling = Path(__file__).resolve().parent / "dod-run"
+    if sibling.is_file():
+        if not os.access(sibling, os.X_OK):
+            die(f"the sibling dod-run is not executable: {sibling}")
+        return str(sibling)
     found = shutil.which("dod-run")
     if found:
         return found
-    sibling = Path(__file__).resolve().parent / "dod-run"
-    if sibling.is_file():
-        return str(sibling)
-    die("cannot find dod-run (neither on $PATH nor next to wave-run)")
+    die("cannot find dod-run (neither next to wave-run nor on $PATH)")
 
 
 def spec_rel(root: Path, spec: Path) -> str:
@@ -190,23 +231,69 @@ def build_member(root: Path, spec: Path, check: dict) -> dict:
     }
 
 
+def duplicate_ids(members: list[dict]) -> dict[str, list[dict]]:
+    """Check ids declared by more than one planned member, with their holders.
+
+    ``verify/<id>.json`` is a flat store: two members sharing an id would
+    overwrite each other's evidence and one of the contracts could never reach
+    ``DONE``.  Ids are unique inside one contract (``load_checks``), so a
+    collision is always cross-contract.
+    """
+    holders: dict[str, list[dict]] = {}
+    for member in members:
+        holders.setdefault(member["id"], []).append(member)
+    return {check_id: group for check_id, group in holders.items() if len(group) > 1}
+
+
 def build_plan(
     root: Path,
     contracts: list[Path],
     only_ids: list[str],
 ) -> tuple[list[dict], list[dict]]:
-    """Plan groups from the approved ``contracts``; return (groups, warnings)."""
+    """Plan groups from the approved ``contracts``; return (groups, warnings).
+
+    A contract joins only when ``spec_scope.find_valid_approval`` finds a
+    record for its current bytes in the **fixed** host-local store
+    (:data:`spec_scope.APPROVALS_DIR`, passed explicitly).  The store is never
+    resolved through ``OPENCODE_APPROVALS_DIR``: a caller-selectable store is a
+    legal bypass of the gate (hand-craft a record with a matching
+    ``spec_sha256`` and a draft spec would join the wave).  A valid record is
+    not enough on its own either -- the status line must declare ``approved``,
+    so a hand-crafted record matching a draft's bytes is still refused
+    (``wave-draft``).  Rejections are warnings; the rest of the wave is planned
+    without the contract.
+
+    ``verify/<id>.json`` is a flat store, so a check id declared by two planned
+    members (``wave-duplicate-id``) refuses every group holding it: a run would
+    overwrite the other contract's evidence.
+    """
     warnings: list[dict] = []
     approved: list[Path] = []
     for spec in contracts:
-        _record_path, record = spec_scope.find_valid_approval(root, spec)
+        _record_file, record = spec_scope.find_valid_approval(
+            root, spec, spec_scope.APPROVALS_DIR
+        )
         if record is None:
             warnings.append(
                 {
                     "file": spec_rel(root, spec),
                     "check": "wave-unapproved",
-                    "message": "contract has no valid approval; excluded from the wave "
+                    "message": "contract has no valid approval in the host store "
+                    f"({spec_scope.APPROVALS_DIR}); excluded from the wave "
                     "(approve it with spec-approve before executing)",
+                }
+            )
+            continue
+        text = spec_scope.read_text(spec)
+        token = None if text is None else spec_scope.declared_token(text)
+        if token != "approved":
+            warnings.append(
+                {
+                    "file": spec_rel(root, spec),
+                    "check": "wave-draft",
+                    "message": "contract does not declare an `approved` status "
+                    f"(token: {token or 'none'}); a draft is never a wave member -- "
+                    "approve it with spec-approve (human-only)",
                 }
             )
             continue
@@ -226,6 +313,24 @@ def build_plan(
         wanted = set(only_ids)
         members = [(member, spec) for member, spec in members if member["id"] in wanted]
 
+    duplicates = duplicate_ids([member for member, _spec in members])
+    for check_id in sorted(duplicates):
+        holders = duplicates[check_id]
+        files = ", ".join(sorted({member["rel"] for member in holders}))
+        warnings.append(
+            {
+                "file": files,
+                "check": "wave-duplicate-id",
+                "message": (
+                    f"check id {check_id!r} is declared by {len(holders)} wave members "
+                    f"({files}); verify/<id>.json is a flat store, so one evidence file "
+                    f"would overwrite the other -- every group holding this id is "
+                    f"refused (nothing is executed and no evidence is written); give "
+                    f"the checks distinct ids"
+                ),
+            }
+        )
+
     grouped: dict[str, list[dict]] = {}
     for member, _spec in members:
         grouped.setdefault(spec_scope.canon_command(member["cmd"]), []).append(member)
@@ -234,6 +339,16 @@ def build_plan(
     for canon in sorted(grouped):
         group_members = sorted(grouped[canon], key=lambda item: (item["slug"], item["id"]))
         representative = group_members[0]
+        collisions = sorted(
+            {member["id"] for member in group_members if member["id"] in duplicates}
+        )
+        refusal: str | None = None
+        if collisions:
+            refusal = (
+                "refused: duplicate dod check id(s) across wave members: "
+                + ", ".join(repr(check_id) for check_id in collisions)
+                + "; verify/<id>.json is a flat store and evidence would be overwritten"
+            )
         groups.append(
             {
                 "canon": canon,
@@ -241,6 +356,7 @@ def build_plan(
                 "heavy": spec_scope.is_heavy_command(canon),
                 "representative": representative,
                 "members": group_members,
+                "refusal": refusal,
             }
         )
     return groups, warnings
@@ -249,18 +365,20 @@ def build_plan(
 def public_group(group: dict) -> dict:
     """The JSON-visible half of a plan group (no internal Paths/texts)."""
     return {
+        "status": "refused" if group["refusal"] else "planned",
+        "refusal": group["refusal"],
         "canon": group["canon"],
         "kind": group["kind"],
         "heavy": group["heavy"],
         "representative": {
-            "spec": str(group["representative"]["spec"]),
+            "spec": group["representative"]["rel"],
             "slug": group["representative"]["slug"],
             "id": group["representative"]["id"],
             "cmd": group["representative"]["cmd"],
         },
         "members": [
             {
-                "spec": str(member["spec"]),
+                "spec": member["rel"],
                 "slug": member["slug"],
                 "id": member["id"],
                 "cmd": member["cmd"],
@@ -271,9 +389,79 @@ def public_group(group: dict) -> dict:
     }
 
 
+def member_evidence_problem(root: Path, target: Path, member: dict) -> str | None:
+    """Why ``target`` may not be (over)written, or ``None`` when it may.
+
+    ``verify/<id>.json`` is a flat store, so a member write must never clobber
+    evidence that is not this member's own.  The write is allowed only when the
+    existing record is the same spec (recorded ``spec``, legacy absolute or
+    root-relative, dual-accept) **and** carries this member's ``spec_sha256``
+    (the same-spec, same-bytes re-run); anything else -- unparseable JSON, a
+    non-object body, a foreign spec, a foreign or stale digest -- is refused
+    and the file stays byte-identical.
+    """
+    if not target.exists():
+        return None
+    try:
+        rel = target.relative_to(root).as_posix()
+    except ValueError:
+        rel = str(target)
+    try:
+        existing = json.loads(target.read_bytes())
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return (
+            f"refusing to overwrite existing evidence {rel}: it does not parse ({exc}); "
+            f"inspect it manually (verify/ is a flat store)"
+        )
+    if not isinstance(existing, dict):
+        return (
+            f"refusing to overwrite existing evidence {rel}: the top-level JSON value "
+            f"is not an object; inspect it manually (verify/ is a flat store)"
+        )
+    recorded = existing.get("spec")
+    same_spec = False
+    if isinstance(recorded, str) and recorded:
+        try:
+            same_spec = spec_scope.norm_spec_path(root, recorded) == member["spec"].resolve()
+        except OSError:
+            same_spec = False
+    if not same_spec:
+        return (
+            f"refusing to overwrite existing evidence {rel}: it belongs to another spec "
+            f"(spec={recorded!r}, spec_sha256={existing.get('spec_sha256')!r}); "
+            f"verify/ is a flat store and the id {member['id']!r} collides"
+        )
+    if existing.get("spec_sha256") != member["spec_sha256"]:
+        return (
+            f"refusing to overwrite existing evidence {rel}: recorded spec_sha256 "
+            f"{existing.get('spec_sha256')!r} is not this member's digest "
+            f"{member['spec_sha256']!r}; only same-spec evidence with the current "
+            f"digest may be replaced"
+        )
+    return None
+
+
 def execute_group(root: Path, group: dict, dod_run: str, timeout: int, wave_id: str) -> dict:
     """Run one group through ``dod-run --only`` and fan the evidence out."""
     representative = group["representative"]
+    result: dict = {
+        "canon": group["canon"],
+        "kind": group["kind"],
+        "representative": representative["id"],
+        "representative_spec": representative["rel"],
+        "dod_run_exit": None,
+        "evidence_fresh": False,
+        "exit_code": None,
+        "members_written": [],
+        "members_skipped": [],
+        "errors": [],
+        "output_tail": "",
+    }
+    if group["refusal"] is not None:
+        result["members_skipped"] = [member["id"] for member in group["members"]]
+        result["errors"].append(group["refusal"])
+        return result
+
     evidence_rel = VERIFY_REL / f"{representative['id']}.json"
     evidence_path = root / evidence_rel
     before = evidence_path.stat().st_mtime_ns if evidence_path.is_file() else None
@@ -296,19 +484,9 @@ def execute_group(root: Path, group: dict, dod_run: str, timeout: int, wave_id: 
     after = evidence_path.stat().st_mtime_ns if evidence_path.is_file() else None
     fresh = after is not None and (before is None or after != before)
 
-    result: dict = {
-        "canon": group["canon"],
-        "kind": group["kind"],
-        "representative": representative["id"],
-        "representative_spec": str(representative["spec"]),
-        "dod_run_exit": proc.returncode,
-        "evidence_fresh": fresh,
-        "exit_code": None,
-        "members_written": [],
-        "members_skipped": [],
-        "errors": [],
-        "output_tail": output[-TAIL_LIMIT:],
-    }
+    result["dod_run_exit"] = proc.returncode
+    result["evidence_fresh"] = fresh
+    result["output_tail"] = output[-TAIL_LIMIT:]
     if not fresh:
         result["errors"].append(
             f"dod-run produced no fresh evidence for {representative['id']!r} "
@@ -333,6 +511,19 @@ def execute_group(root: Path, group: dict, dod_run: str, timeout: int, wave_id: 
     for member in group["members"]:
         if member is representative:
             continue
+        target_rel = VERIFY_REL / f"{member['id']}.json"
+        target = spec_scope.evidence_path(root, member["id"])
+        if target is None:  # unreachable: load_checks rejected unsafe ids
+            result["errors"].append(
+                f"unsafe check id {member['id']!r}; no member evidence was written"
+            )
+            result["members_skipped"].append(member["id"])
+            continue
+        problem = member_evidence_problem(root, target, member)
+        if problem is not None:
+            result["errors"].append(problem)
+            result["members_skipped"].append(member["id"])
+            continue
         record = {
             "check": member["id"],
             "cmd": member["cmd"],
@@ -340,7 +531,7 @@ def execute_group(root: Path, group: dict, dod_run: str, timeout: int, wave_id: 
             "started_at": evidence.get("started_at"),
             "finished_at": evidence.get("finished_at"),
             "duration_s": evidence.get("duration_s"),
-            "spec": str(member["spec"]),
+            "spec": member["rel"],
             "spec_sha256": member["spec_sha256"],
             "tail": evidence.get("tail"),
             "git_head": evidence.get("git_head"),
@@ -351,14 +542,13 @@ def execute_group(root: Path, group: dict, dod_run: str, timeout: int, wave_id: 
             "wave_id": wave_id,
             "canon": group["canon"],
             "executed_cmd": representative["cmd"],
-            "executed_spec": str(representative["spec"]),
+            "executed_spec": representative["rel"],
             "representative_id": representative["id"],
         }
-        target_rel = VERIFY_REL / f"{member['id']}.json"
         payload = (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         try:
-            root.joinpath(target_rel).parent.mkdir(parents=True, exist_ok=True)
-            spec_scope.atomic_write(root / target_rel, payload)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            spec_scope.atomic_write(target, payload)
         except OSError as exc:
             result["errors"].append(f"cannot write evidence {target_rel.as_posix()}: {exc}")
             result["members_skipped"].append(member["id"])
@@ -374,14 +564,19 @@ def print_plan_human(groups: list[dict], warnings: list[dict], member_count: int
         print("plan: nothing to run")
         return
     verb = "run" if execute else "would run"
-    print(f"plan: {len(groups)} group(s), {member_count} check(s) from approved contracts")
+    refused = sum(1 for group in groups if group["refusal"])
+    summary = f"plan: {len(groups)} group(s), {member_count} check(s) from approved contracts"
+    if refused:
+        summary += f" ({refused} refused)"
+    print(summary)
     for position, group in enumerate(groups, start=1):
         representative = group["representative"]
         heavy = "heavy" if group["heavy"] else "light"
+        action = "REFUSED, duplicate check id" if group["refusal"] else f"{verb} once"
         print(
             f"  [{position}] {group['canon']} [{group['kind']}, {heavy}] -> "
             f"{representative['slug']}#{representative['id']} "
-            f"({len(group['members'])} member(s), {verb} once)"
+            f"({len(group['members'])} member(s), {action})"
         )
 
 
@@ -493,7 +688,9 @@ def main(argv: list[str]) -> int:
             )
         result = execute_group(root, group, dod_run, timeout, wave_id)
         results.append(result)
-        if result["exit_code"] != 0:
+        # A group is green only when its check passed *and* every member write
+        # happened: a refused group or skipped evidence is never reported as OK.
+        if result["exit_code"] != 0 or result["errors"]:
             all_ok = False
         if not as_json:
             print(result["output_tail"], end="" if result["output_tail"].endswith("\n") else "\n")

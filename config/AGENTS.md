@@ -65,12 +65,16 @@ and is **always refused** for `docs/**`.
      `~/.config/opencode/{plugins,bin,command}/**`,
      `~/.local/share/opencode/approvals/**` or
      `~/.local/share/opencode/audit/**` is refused as `trust-anchor`, before
-     exemptions and before any root lookup. Reads of the same paths stay allowed
+     exemptions and before any root lookup. Both the literal and the canonical
+     spelling of a symlinked config/data root are listed, so relocating the root
+     does not open an unwatched tree. Reads of the same paths stay allowed
      (step 2). `bash` remains the honest bypass;
   5. **logical + canonical root** — every target is resolved twice:
-     `path.resolve` (no symlink resolution) and the realpath of the nearest
-     existing ancestor. One view inside a gated root while the other is outside,
-     or a dangling link under `.slim/**`, is `path-escape`, fail-closed;
+     `path.resolve` (no symlink resolution) and the realpath of the **raw** path
+     (nearest existing prefix), so a raw `..` after a symlink resolves against
+     the link target exactly as the kernel does. One view inside a gated root
+     while the other is outside, or a dangling link under `.slim/**`, is
+     `path-escape`, fail-closed;
   6. exempt paths — only for non-anchor paths (`~/.config/opencode/**`,
      `/tmp/opencode/**`); a path that realpaths into a gated project is still
      gated;
@@ -147,7 +151,9 @@ and is **always refused** for `docs/**`.
   reviews the printed `previous_sha256`/scope/DoD/retention and passes
   `--restamp`, which rewrites the stamp, prints a diff and records the new bytes
   (evidence becomes stale: `DONE → VERIFY`). A text-approved spec with no record
-  at all is `recorded` for a single target, while `--all`/`--changed` skip it as
+  at all is `recorded` for a single target: `approved_at` is the recording
+  moment, and the stamp the text claims is stored separately as `claimed_stamp`
+  (audit only; it never drives aging/ordering). `--all`/`--changed` skip it as
   `needs-record` (exit 3) unless `--record-missing` (or `--restamp`) is given.
   `--all`/`--changed` also skip DONE, indexes and `undeclared`; `--include-done`
   lifts only the DONE skip. A restamp/record adds `previous_sha256`,
@@ -178,21 +184,30 @@ and is **always refused** for `docs/**`.
   `orphans: evidence=N approval=M retired=R` and never mirrors project-level
   flags into each contract), `bin/dod-run [--spec <slug|path>]` (requires a valid
   approval for the current spec bytes; without one it exits 2 and writes no
-  evidence; then executes the DoD checks → `verify/<id>.json`; only active
+  evidence; the approval store is the fixed `spec_scope.APPROVALS_DIR`, with no
+  `--approvals-dir`/env override; it re-checks the digest before the first check
+  (TOCTOU guard), then executes the DoD checks → `verify/<id>.json`; only active
   contracts have a `dod` circuit — index/undeclared/archive are refused without
   writing evidence),
   `bin/docs-lint [<path>] [--spec <slug|path>] [--json] [--quiet]`
   (lints contracts only; also errors on a DoD check `id` duplicated inside one
   spec or shared by two contracts, because the flat `verify/<id>.json` store
   would be overwritten and one of them could never reach `DONE`),
-  `bin/spec-preflight [<path>] [--spec <slug|path>] [--json] [--quiet]` and
+  `bin/spec-preflight [<path>] [--spec <slug|path>] [--json] [--quiet]
+  [--approvals-dir PATH]` and
   `bin/wave-run [<path>] [--spec <slug|path>]... [--dry-run] [--json]
   [--only <id>]... [--timeout <sec>]` (both read-only w.r.t. the repository:
   `spec-preflight` is the pre-approval consensus lint — it never writes and never
-  executes; `wave-run` defaults to `--dry-run`, executes only with `--execute`,
-  and does so exclusively by delegating to `dod-run`, inheriting its
-  approval gate), `bin/spec-retire <slug> --done` (archive a `DONE` contract
-  with `Retention: task`; `--force` and `standing` are human-only).
+  executes; `wave-run` defaults to `--dry-run`; `--execute` runs each
+  representative through the sibling `dod-run` (sibling preferred over `$PATH`),
+  then writes the other members' evidence itself under a guard: only the same spec + same
+  `spec_sha256` may be replaced, foreign/unparseable member evidence stays
+  byte-identical, member `spec` is root-relative, draft/unapproved contracts are
+  excluded, duplicate check ids refuse the group without execution, and exit is
+  1 if any group is refused or not green; the store is the same fixed
+  `spec_scope.APPROVALS_DIR`, no flag/env), `bin/spec-retire <slug> --done`
+  (archive a `DONE` contract with `Retention: task`; `--force` and `standing` are
+  human-only).
 - **Human-only CLIs** (`~/.config/opencode/bin/`, not on `$PATH`): `spec-approve`
   (`<slug>|<path>|<dir>`, `--all`, `--changed`, `--list`, `--include-done`,
   `--restamp`, `--record-missing`, `--strict`, `--approvals-dir PATH`; no
@@ -225,18 +240,22 @@ an agent tool).
   (`spec_scope.evidence_state`); index/`undeclared`/`archive/**` reports carry
   `state: null` (archive: `active:false`), and a malformed, unsafe or duplicate
   `dod` block is the explicit `INVALID` state (exit 1), never APPROVED/DONE.
-  `spec-status --approvals-dir PATH` (env fallback `OPENCODE_APPROVALS_DIR`)
-  selects the same store as `spec-approve`/`dod-run`; project-wide `orphans`
+  Each of `spec-status`/`spec-approve`/`spec-retire`/`spec-preflight`/
+  `spec-revoke` accepts `--approvals-dir PATH` (env fallback
+  `OPENCODE_APPROVALS_DIR`); `dod-run`/`wave-run` deliberately pin
+  `spec_scope.APPROVALS_DIR` and ignore both. Project-wide `orphans`
   distinguishes `retired` (sanctioned archive) from `approval`, and flags stay
   per contract. Templates: `templates/spec-template.md`,
   `templates/adr-template.md`; orchestrator-facing rules in
   `oh-my-opencode-slim/orchestrator_append.md`.
 - **DoD block:** the spec carries a fenced block whose info string is exactly
   `dod`, with JSON body `{"checks":[{"id","cmd"}]}`. `bin/dod-run` first requires
-  a valid approval for the spec's current bytes (`spec_scope.find_valid_approval`);
-  without one it exits 2 with `error: no valid approval` and writes nothing, so a
+  a valid approval for the spec's current bytes (`spec_scope.find_valid_approval`,
+  fixed `spec_scope.APPROVALS_DIR`, no flag/env); without one it exits 2 with
+  `error: no valid approval` and writes nothing, so a
   draft/edited/archived contract can no longer execute commands through
-  `dod-run`/`wave-run --execute`. It then executes the checks (destructive
+  `dod-run`/`wave-run --execute`. It re-reads the bytes and compares the digest
+  before the first check (TOCTOU guard), then executes the checks (destructive
   commands are refused before execution, default timeout 900 s, contract specs
   only) and writes `verify/<id>.json` — schema v2:
   `{check, cmd, exit_code, started_at, finished_at, duration_s, spec,
@@ -276,6 +295,10 @@ an agent tool).
   written one. Kernel-level read-only mounting belongs to the deferred oclab
   Stage 3. 0.4.1 does **not** implement a freshness check over `scope_sha256`
   (an ADR decision), worktree lanes, repo-scoped approvals or manifest fixes.
+  A nested `.git` under a gated root is an intentional repo boundary and can act
+  as an agent-writable off-switch (`findRoot` stops at `.git`); unanchored config
+  (`opencode.json`, `skills/**`, `AGENTS.md`) is not a tool-gate anchor; `bash`
+  remains the general bypass.
 
 ## Agents
 

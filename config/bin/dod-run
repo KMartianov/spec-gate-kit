@@ -27,6 +27,10 @@ included: ``dod-run`` is the execution door of an approved contract, so a draft,
 an edited-after-approval spec and an archived contract are never a legal way to
 run their ``cmd`` strings.
 
+The gate returns the digest it validated, and ``main`` compares it with the
+bytes it re-reads for the ``dod`` parse; a spec swapped between the two reads is
+refused with exit 2 before any command or evidence write (TOCTOU guard).
+
 The approval store is the fixed host-local :data:`spec_scope.APPROVALS_DIR`
 (``~/.local/share/opencode/approvals``).  There is deliberately **no**
 ``--approvals-dir`` flag and **no** environment override: a caller-selectable
@@ -254,7 +258,7 @@ def resolve_root_and_spec(
     return root, spec
 
 
-def require_approval(root: Path, spec: Path) -> None:
+def require_approval(root: Path, spec: Path) -> str:
     """Refuse to operate unless a valid approval of the current bytes exists.
 
     ``spec_scope.find_valid_approval`` is the shared identity check (spec §3.6):
@@ -264,6 +268,13 @@ def require_approval(root: Path, spec: Path) -> None:
     command runs, so ``dod-run`` stops being a legal way to execute an
     unapproved ``cmd``.
 
+    Returns the approved digest (the record's ``spec_sha256``, equal to the hash
+    of the bytes this check read).  ``main`` re-reads the spec for the ``dod``
+    parse and must refuse unless that second read hashes to this value: the
+    approval gate and the execution parser must never disagree about the bytes
+    (TOCTOU, P2 review).  The caller must execute only commands parsed from
+    bytes with this digest.
+
     The store is **fixed** to :data:`spec_scope.APPROVALS_DIR`.  It is passed
     explicitly so ``find_valid_approval``'s resolver cannot pick up
     ``OPENCODE_APPROVALS_DIR``: a caller-controlled store (flag or environment)
@@ -272,15 +283,18 @@ def require_approval(root: Path, spec: Path) -> None:
     """
     approvals_dir = spec_scope.APPROVALS_DIR
     _record_file, record = spec_scope.find_valid_approval(root, spec, approvals_dir)
-    if record is not None:
-        return
-    die(
-        f"no valid approval for {spec_scope.spec_rel(root, spec)} "
-        f"(approval store: {approvals_dir}); a draft, an edited-approved spec or an "
-        f"archived contract has no dod circuit -- approve it with spec-approve "
-        f"(human-only) and re-run; nothing was executed and no evidence was written",
-        EXIT_NO_APPROVAL,
-    )
+    approved = record.get("spec_sha256") if record is not None else None
+    if not isinstance(approved, str) or not approved:
+        # ``find_valid_approval`` only returns a matching 64-hex digest, so this
+        # is the same "no valid approval" outcome, never a usable gate.
+        die(
+            f"no valid approval for {spec_scope.spec_rel(root, spec)} "
+            f"(approval store: {approvals_dir}); a draft, an edited-approved spec or an "
+            f"archived contract has no dod circuit -- approve it with spec-approve "
+            f"(human-only) and re-run; nothing was executed and no evidence was written",
+            EXIT_NO_APPROVAL,
+        )
+    return approved
 
 
 def parse_dod_checks(text: str) -> list[dict]:
@@ -546,14 +560,27 @@ def main(argv: list[str]) -> int:
     # exact bytes exists: no check is parsed for execution, nothing runs and no
     # evidence is written.  The store is fixed host-local (no flag/env) so a
     # caller cannot point the gate at a hand-crafted record.  `--list` is gated
-    # too -- see the module docstring.
-    require_approval(root, spec)
+    # too -- see the module docstring.  The returned digest is the *approved*
+    # digest; the second read below must hash to the same value (TOCTOU guard).
+    approved_digest = require_approval(root, spec)
 
     try:
         spec_bytes = spec.read_bytes()
     except OSError as exc:
         die(f"cannot read spec {spec}: {exc}")
     digest = hashlib.sha256(spec_bytes).hexdigest()
+    if digest != approved_digest:
+        # The gate validated different bytes than the ones about to be parsed:
+        # a swap between the two reads.  Executing the new bytes would run
+        # unapproved commands, so refuse before parsing anything.
+        die(
+            f"spec changed between the approval check and the execution read: "
+            f"{spec_scope.spec_rel(root, spec)} was approved for sha256 "
+            f"{approved_digest[:12]}... but now reads {digest[:12]}...; nothing was "
+            f"executed and no evidence was written -- approve the current bytes "
+            f"(spec-approve, human-only) and re-run",
+            EXIT_NO_APPROVAL,
+        )
     try:
         text = spec_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:

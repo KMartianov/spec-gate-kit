@@ -13,11 +13,13 @@ diff), a text-approved spec without a record is ``recorded`` (single) or
 ``needs-record`` (bulk, exit 3, unless ``--record-missing``), duplicate
 ``scope``/``dod`` fences and unsafe ``dod`` ids are hard refusals, a failed
 record write restores the spec bytes, and the record schema carries the
-additive §3.4 fields.
+additive fields -- including ``claimed_stamp``, which keeps an untrusted
+``Утверждено`` text stamp out of ``approved_at``/aging (P2 review).
 """
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import os
@@ -33,6 +35,7 @@ CLI = BIN / "spec-approve"
 SCOPE_OK = '{"allow": ["src/**"], "deny": []}'
 DOD_OK = '{"checks": [{"id": "smoke", "cmd": "true"}]}'
 STAMP = "2020-01-01T00:00:00+00:00"
+FUTURE_STAMP = "2099-01-01T00:00:00+00:00"
 
 GIT_ENV = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
 
@@ -473,7 +476,8 @@ def test_all_bulk(tmp_path: Path) -> None:
     assert sha_file(c3) == c3_before
     assert len(records(approvals)) == 3
     _record_file, c3_record = record_for(approvals, "/c3.md")
-    assert c3_record["approved_at"] == STAMP
+    assert c3_record["claimed_stamp"] == STAMP
+    assert c3_record["approved_at"] != STAMP
     assert c3_record["spec_sha256"] == sha_file(c3)
 
 
@@ -593,7 +597,7 @@ def test_shared_writer_warns_but_allows(tmp_path: Path) -> None:
     assert len(found) == 2
     for record_file in found:
         record = json.loads(record_file.read_text(encoding="utf-8"))
-        # Frozen core keys plus the additive §3.4 fields (readers ignore them).
+        # Frozen core keys plus the additive fields (readers ignore them).
         assert set(record) == {
             "root",
             "spec",
@@ -601,6 +605,7 @@ def test_shared_writer_warns_but_allows(tmp_path: Path) -> None:
             "task",
             "approved_by",
             "approved_at",
+            "claimed_stamp",
             "previous_sha256",
             "scope_allow",
             "scope_deny",
@@ -997,6 +1002,7 @@ def test_edited_approved_restamp_prints_diff_and_records(tmp_path: Path) -> None
     _record_file, record = record_for(approvals, "/alpha.md")
     assert record["spec_sha256"] == sha_file(spec)
     assert record["previous_sha256"] == first["spec_sha256"]
+    assert record["claimed_stamp"] == first["approved_at"]  # the stamp it replaced
     assert record["scope_allow"] == ["lib/**"]
     assert record["approved_at"] != first["approved_at"]
 
@@ -1020,14 +1026,122 @@ def test_text_approved_without_record_single_records(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert "recorded approval for the current bytes" in result.stdout
+    assert "recorded review for alpha.md" in result.stdout
+    assert "scope.allow: ['src/**']" in result.stdout
     assert spec.read_bytes() == before  # the spec is never touched
     _record_file, record = record_for(approvals, "/alpha.md")
     assert record["spec_sha256"] == sha_file(spec)
-    assert record["approved_at"] == STAMP  # the claimed stamp is kept, not `now`
+    assert record["claimed_stamp"] == STAMP  # the text's claim, kept for audit
+    assert record["approved_at"] != STAMP  # the moment of recording, not the claim
     assert record["previous_sha256"] is None
     assert record["scope_allow"] == ["src/**"]
     assert record["dod_ids"] == ["smoke"]
     assert record["retention"] == "task"
+
+
+def test_recorded_uses_now_not_the_claimed_stamp_for_aging(tmp_path: Path) -> None:
+    """A text stamp is a claim, not a clock: ``recorded`` must age from now.
+
+    ``spec-status --aging-days`` flags ``stale-approval`` when
+    ``(now - approved_at).days > N``; copying a far-future ``Утверждено`` value
+    into ``approved_at`` would make the record age negatively forever, so the
+    claim is kept in ``claimed_stamp`` (audit) and never used for aging or
+    ordering.
+    """
+    project = tmp_path / "proj"
+    spec = make_spec(
+        project / ".slim" / "spec" / "alpha.md",
+        token="`approved`",
+        approved=FUTURE_STAMP,
+    )
+    approvals = tmp_path / "approvals"
+    before = datetime.datetime.now(datetime.timezone.utc)
+
+    result = run(project, approvals, "alpha")
+
+    after = datetime.datetime.now(datetime.timezone.utc)
+    assert result.returncode == 0, result.stderr
+    # The human sees what is being recorded and what the text claimed.
+    assert "recorded review for alpha.md" in result.stdout
+    assert "scope.allow: ['src/**']" in result.stdout
+    assert "dod ids: ['smoke']" in result.stdout
+    assert "Retention: task" in result.stdout
+    assert f"claimed stamp: {FUTURE_STAMP}" in result.stdout
+    # The spec keeps its (untrusted) claim; only the record is re-timestamped.
+    assert f"- **Утверждено:** {FUTURE_STAMP} (human)" in spec.read_text(
+        encoding="utf-8"
+    )
+
+    _record_file, record = record_for(approvals, "/alpha.md")
+    assert record["claimed_stamp"] == FUTURE_STAMP
+    assert record["approved_at"] != FUTURE_STAMP
+    approved_at = datetime.datetime.fromisoformat(record["approved_at"])
+    assert approved_at.year != 2099
+    assert (
+        before - datetime.timedelta(seconds=5)
+        <= approved_at
+        <= after + datetime.timedelta(seconds=5)
+    )
+    # The aging arithmetic of `spec-status --aging-days`: a fresh record is
+    # zero days old, so the future claim can no longer hide the approval.
+    age = after - approved_at
+    assert age.total_seconds() >= 0
+    assert age.days == 0
+    # Had the claim been trusted, `now - approved_at` would be negative.
+    assert datetime.datetime.fromisoformat(FUTURE_STAMP) > after
+
+
+def test_recorded_claim_cannot_fake_stale_approval(tmp_path: Path) -> None:
+    """End-to-end: aging reads ``approved_at``, which is the recording moment.
+
+    A text-approved spec whose ``Утверждено`` line claims an old date would be
+    flagged ``stale-approval`` the instant it was recorded if the claim were
+    copied into ``approved_at`` (the P2 bug).  The control at the end writes the
+    claim *into* ``approved_at`` and shows the flag appear, so the first
+    assertion cannot pass vacuously.
+    """
+    project = tmp_path / "proj"
+    claimed = (
+        datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=90)
+    ).isoformat()
+    make_spec(
+        project / ".slim" / "spec" / "alpha.md",
+        token="`approved`",
+        approved=claimed,
+    )
+    approvals = tmp_path / "approvals"
+    assert run(project, approvals, "alpha").returncode == 0
+
+    def status_flags() -> list[str]:
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(BIN / "spec-status"),
+                "--spec",
+                "alpha",
+                "--json",
+                "--aging-days",
+                "30",
+                "--approvals-dir",
+                str(approvals),
+            ],
+            cwd=project,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        payload = json.loads(result.stdout)
+        assert len(payload) == 1, payload
+        assert payload[0]["state"] == "APPROVED"
+        return payload[0]["flags"]
+
+    assert "stale-approval" not in status_flags()
+
+    # Control: the same claim *as* approved_at (what the bug did) is stale.
+    record_file, record = record_for(approvals, "/alpha.md")
+    record["approved_at"] = claimed
+    record_file.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    assert "stale-approval" in status_flags()
 
 
 def test_text_approved_without_record_bulk_needs_record(tmp_path: Path) -> None:
@@ -1219,6 +1333,7 @@ def test_record_schema_carries_additive_fields(tmp_path: Path) -> None:
         "task",
         "approved_by",
         "approved_at",
+        "claimed_stamp",
         "previous_sha256",
         "scope_allow",
         "scope_deny",
@@ -1229,6 +1344,7 @@ def test_record_schema_carries_additive_fields(tmp_path: Path) -> None:
     assert record["spec"] == str(spec.resolve())
     assert record["spec_sha256"] == sha_file(spec)
     assert record["approved_by"] == "human"
+    assert record["claimed_stamp"] is None  # a fresh flip claims nothing
     assert record["previous_sha256"] is None
     assert record["scope_allow"] == ["src/**"]
     assert record["scope_deny"] == ["docs/**"]

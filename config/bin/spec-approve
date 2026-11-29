@@ -22,7 +22,11 @@ it re-approves.  A text-approved spec with no record at all (a cloned or lost
 store) is ``recorded``: the current bytes are recorded as they are and the spec
 is not touched -- but only as an explicitly targeted action, never
 automatically from ``--all``/``--changed`` (those skip it as ``needs-record``
-until ``--record-missing`` or ``--restamp`` is given).
+until ``--record-missing`` or ``--restamp`` is given).  A ``recorded`` approval
+is timestamped with the moment of recording; the ``Утверждено`` value the text
+claims is kept only as the additive ``claimed_stamp`` record field (audit), so
+``approved_at`` -- and therefore ``spec-status --aging-days`` -- cannot be
+back- or forward-dated by whoever wrote the text.
 
 The tool is the only writer of approval records; every write is atomic and
 readback-verified.  Re-approving an unchanged spec writes nothing at all: the
@@ -101,7 +105,11 @@ Truthfulness:
   ``--restamp`` is given; the refusal prints ``previous_sha256`` and the
   current ``scope.allow``/``scope.deny``, ``dod`` ids and ``Retention`` so the
   human can review exactly what changed.  A text-approved spec with no record
-  is ``recorded`` (single target) or skipped as ``needs-record`` (bulk).
+  is ``recorded`` (single target) or skipped as ``needs-record`` (bulk); the
+  record's ``approved_at`` is then the recording moment, and the stamp the text
+  claims is preserved only as ``claimed_stamp`` for audit (it never drives
+  aging or ordering, so a hand-written future date cannot defeat
+  ``spec-status --aging-days``).
 
 Conflicts:
   ``deny`` is global: it is checked over every active valid approval before
@@ -439,6 +447,7 @@ def write_record(
     stamp: str,
     approvals_dir: Path,
     *,
+    claimed_stamp: str | None,
     previous_sha256: str | None,
     scope: spec_scope.Scope | None,
     dod_ids: tuple[str, ...],
@@ -450,9 +459,15 @@ def write_record(
     same spec is removed (spec §3.10): the previous record therefore survives a
     failed write, and the caller restores the spec bytes, so an interrupted
     approval can never destroy the only proof of the previous one.  The
-    additive §3.4 fields (``previous_sha256``, ``scope_allow``, ``scope_deny``,
-    ``dod_ids``, ``retention``) are written next to the frozen core keys;
-    readers ignore unknown fields.
+    additive fields (``claimed_stamp``, ``previous_sha256``, ``scope_allow``,
+    ``scope_deny``, ``dod_ids``, ``retention``) are written next to the frozen
+    core keys; readers ignore unknown fields.
+
+    ``stamp`` is always the moment the record is written (``approved_at``), so
+    aging (``spec-status --aging-days``: ``now - approved_at``) stays truthful.
+    ``claimed_stamp`` is the ``Утверждено`` value the *text* carried before this
+    write, kept for audit only: a spec may claim any date, including a
+    far-future one, and that claim must never drive aging or ordering.
     """
     out_dir = approvals_dir / spec_scope.root_hash(root)
     slug = spec_scope.slugify(spec)
@@ -481,6 +496,7 @@ def write_record(
         "task": slug,
         "approved_by": "human",
         "approved_at": stamp,
+        "claimed_stamp": claimed_stamp,
         "previous_sha256": previous_sha256,
         "scope_allow": list(scope.allow) if scope is not None else [],
         "scope_deny": list(scope.deny) if scope is not None else [],
@@ -865,6 +881,10 @@ def approve_one(
     _valid_path, valid_record = spec_scope.find_valid_approval(root, spec, approvals_dir)
     records = spec_scope.spec_approval_records(root, spec, approvals_dir)
     stamped = text_is_approved(text)
+    # What the *text* claims (“Утверждено”) is audit evidence, never a trusted
+    # timestamp: it may be agent-authored or far in the future.  It is recorded
+    # as `claimed_stamp` and never drives `approved_at` (aging/ordering).
+    claimed = declared_stamp(text) if stamped else None
     previous = latest_record(records)
     previous_digest = previous.sha256 if previous is not None else None
 
@@ -890,19 +910,32 @@ def approve_one(
             if bulk and not record_missing:
                 return Outcome("needs-record", message=needs_record_message(spec))
             # `recorded`: an explicit human decision to trust the text-approved
-            # bytes; the spec is not modified and the claimed stamp is kept.
-            stamp = declared_stamp(text) or spec_scope.now_iso()
+            # bytes; the spec is not modified.  `approved_at` is the moment of
+            # this recording -- the text's stamp goes to `claimed_stamp` only,
+            # so `spec-status --aging-days` ages the record from *now*.
+            stamp = spec_scope.now_iso()
             write_record(
                 root,
                 spec,
                 digest,
                 stamp,
                 approvals_dir,
+                claimed_stamp=claimed,
                 previous_sha256=None,
                 scope=report.scope,
                 dod_ids=parsed.ids,
                 retention=retention,
             )
+            print(f"recorded review for {spec.name}:")
+            for line in review_lines(
+                records, digest, report.scope, parsed.ids, retention
+            ):
+                print(line)
+            if claimed is not None:
+                print(
+                    f"  claimed stamp: {claimed} (audit only; approved_at is the "
+                    "recording time)"
+                )
             gate, gate_msg = confirm_gate(root, spec, text, approvals_dir)
             return Outcome("recorded", digest=digest, gate=gate, gate_msg=gate_msg)
 
@@ -940,6 +973,7 @@ def approve_one(
             new_digest,
             stamp,
             approvals_dir,
+            claimed_stamp=claimed,
             previous_sha256=previous_digest,
             scope=report.scope,
             dod_ids=parsed.ids,

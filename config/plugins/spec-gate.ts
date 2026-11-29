@@ -178,7 +178,11 @@ function nearestExisting(p: string): string {
 interface ResolvedTarget {
   /** `path.resolve` of the raw path: no symlink resolution, no `..` left. */
   logical: string
-  /** Realpath of the nearest existing ancestor plus the non-existing rest. */
+  /**
+   * Realpath of the longest existing prefix of the *raw* path plus the
+   * non-existing rest: symlinks are followed and `..` applies to the resolved
+   * parent, as the kernel does.
+   */
   canonical: string
   /** True when the final component is a symlink that cannot be resolved. */
   dangling: boolean
@@ -188,6 +192,10 @@ interface ResolvedTarget {
  * Final path of a symlink chain that does not resolve (spec §3.2). The chain is
  * walked with `lstat` + `readlink`; a cycle or a missing link is reported as the
  * current path so the caller can fail closed on it.
+ *
+ * A relative link is resolved against the *canonical* parent, never against a
+ * lexically collapsed one: the parent path itself may still contain a `..`
+ * behind a symlink (e.g. `p/link/../dangling`).
  */
 function linkTarget(p: string): string {
   let cur = p
@@ -199,11 +207,7 @@ function linkTarget(p: string): string {
       return path.resolve(cur)
     }
     if (!st.isSymbolicLink()) {
-      try {
-        return fs.realpathSync(cur)
-      } catch {
-        return path.resolve(cur)
-      }
+      return realpathOr(cur)
     }
     let link: string
     try {
@@ -211,7 +215,8 @@ function linkTarget(p: string): string {
     } catch {
       return path.resolve(cur)
     }
-    cur = path.isAbsolute(link) ? path.resolve(link) : path.resolve(path.dirname(cur), link)
+    const parent = realpathOr(path.dirname(cur))
+    cur = path.isAbsolute(link) ? link : path.join(parent, link)
   }
   return path.resolve(cur)
 }
@@ -221,35 +226,45 @@ function linkTarget(p: string): string {
  * logical absolute path and its canonical realpath (spec §3.2).
  *
  * - `logical` keeps the path the caller named (after `.`/`..` collapse);
- * - `canonical` realpaths the nearest existing ancestor and appends the
- *   non-existing rest, so intermediate symlinks are followed;
+ * - `canonical` is computed from the **raw** path, not the collapsed one: its
+ *   longest existing prefix is realpathed and only the non-existing remainder
+ *   is appended lexically. A `..` is therefore applied to the resolved parent,
+ *   exactly as the kernel does it — with `link -> /outside`, `p/link/../evil`
+ *   is `/outside/../evil`, not `p/evil`. `realpathSync.native` is required
+ *   here: the JS realpath would re-collapse the raw path lexically.
  * - a final-component symlink is resolved explicitly. When it dangles, the
  *   unresolved link target is returned with `dangling: true`: callers must not
  *   treat a dangling link under `.slim/**` as writable.
  */
 function resolveTarget(p: string, directory: string): ResolvedTarget {
   const expanded = expandTilde(p)
-  const logical = path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(directory, expanded)
-  const anchor = nearestExisting(logical)
+  const base = path.resolve(directory)
+  const logical = path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(base, expanded)
+  // Keep `.`/`..` in the raw path: `path.resolve` would collapse a `..` that
+  // follows a symlink lexically, which is NOT what the filesystem does.
+  const raw = path.isAbsolute(expanded)
+    ? expanded
+    : `${base.endsWith(path.sep) ? base : base + path.sep}${expanded}`
+  const anchor = nearestExisting(raw)
   let canonical: string
   let dangling = false
-  if (anchor === logical) {
+  if (anchor === raw) {
     try {
-      canonical = fs.realpathSync(logical)
+      canonical = fs.realpathSync.native(raw)
     } catch {
       // `lstat` succeeded but `realpath` failed: the final component is a
       // dangling symlink (or a loop). Keep its target and flag the failure.
       dangling = true
-      canonical = linkTarget(logical)
+      canonical = linkTarget(raw)
     }
   } else {
     let real = anchor
     try {
-      real = fs.realpathSync(anchor)
+      real = fs.realpathSync.native(anchor)
     } catch {
       real = anchor
     }
-    const rest = logical.slice(anchor.length)
+    const rest = raw.slice(anchor.length).replace(/^[/\\]+/, "")
     canonical = rest ? path.join(real, rest) : real
   }
   canonical = path.resolve(canonical)
@@ -259,8 +274,8 @@ function resolveTarget(p: string, directory: string): ResolvedTarget {
 
 /**
  * Canonical absolute target (no `..` segments, symlinks resolved through the
- * nearest existing ancestor). Kept as the single-path compatibility surface;
- * `resolveTarget` is the full logical + canonical view.
+ * longest existing prefix of the raw path). Kept as the single-path
+ * compatibility surface; `resolveTarget` is the full logical + canonical view.
  */
 function canonicalize(p: string, directory: string): string {
   return resolveTarget(p, directory).canonical
@@ -280,26 +295,81 @@ function isDirectory(p: string): boolean {
 }
 
 /**
+ * Realpath when possible, the input path otherwise.
+ *
+ * `.native` is deliberate: the JS `fs.realpathSync` collapses `..` lexically
+ * before resolving, which would undo the raw-`..` handling in `resolveTarget`
+ * (`p/link/../evil` would resolve to `p/evil` instead of the link target's
+ * parent). The native variant follows the kernel: a `..` after a symlink
+ * applies to the resolved link target.
+ */
+function realpathOr(p: string): string {
+  try {
+    return fs.realpathSync.native(p)
+  } catch {
+    return p
+  }
+}
+
+/**
+ * Canonical spelling of a trust-anchor root at module load: realpath of the
+ * longest existing prefix plus the literal remainder. An anchor root may itself
+ * be a symlink (`~/.config/opencode -> /opt/oc`, a relocated data dir), while a
+ * target realpaths to the link *target*; matching both spellings keeps the
+ * anchors effective through such a root.
+ */
+function canonicalRoot(p: string): string {
+  const anchor = nearestExisting(p)
+  try {
+    const real = fs.realpathSync.native(anchor)
+    const rest = p.slice(anchor.length).replace(/^[/\\]+/, "")
+    return rest ? path.join(real, rest) : real
+  } catch {
+    return p
+  }
+}
+
+const CONFIG_DIR_CANON = canonicalRoot(CONFIG_DIR)
+const APPROVALS_DIR_CANON = canonicalRoot(APPROVALS_DIR)
+const AUDIT_DIR_CANON = canonicalRoot(AUDIT_DIR)
+
+/** Literal and canonical spelling of one root (+ optional subpath), deduped. */
+function anchorVariants(literal: string, canonical: string, ...rest: string[]): string[] {
+  const a = path.join(literal, ...rest)
+  const b = path.join(canonical, ...rest)
+  return a === b ? [a] : [a, b]
+}
+
+/**
  * Read exemptions (spec §3.1): scratch/config/state paths a reader may always
  * touch. Read-only tools return before the gate anyway; as a *write* exemption
  * this applies only to non-anchor paths — the trust anchors below are refused
- * for every writer.
+ * for every writer. A symlinked root is exempt in both spellings.
  */
-const READ_EXEMPT = [CONFIG_DIR, APPROVALS_DIR, AUDIT_DIR, TMP_DIR]
+const READ_EXEMPT = dedupe([
+  ...anchorVariants(CONFIG_DIR, CONFIG_DIR_CANON),
+  ...anchorVariants(APPROVALS_DIR, APPROVALS_DIR_CANON),
+  ...anchorVariants(AUDIT_DIR, AUDIT_DIR_CANON),
+  TMP_DIR,
+])
 
 /**
  * Trust anchors of the gate itself (spec §3.1/§3.3). A tool write here would
  * let an agent forge an approval record, rewrite the plugin or the human-only
  * CLIs, or edit the audit journal — so it is refused outright, before
  * exemptions and before `findRoot`. `bash` remains the honest bypass.
+ *
+ * Both the literal and the canonical spelling of every root are listed: a
+ * symlinked `~/.config/opencode` (or data root) must not turn its real path
+ * into an unwatched writable tree.
  */
-const WRITE_DENY = [
-  path.join(CONFIG_DIR, "plugins"),
-  path.join(CONFIG_DIR, "bin"),
-  path.join(CONFIG_DIR, "command"),
-  APPROVALS_DIR,
-  AUDIT_DIR,
-]
+const WRITE_DENY = dedupe([
+  ...anchorVariants(CONFIG_DIR, CONFIG_DIR_CANON, "plugins"),
+  ...anchorVariants(CONFIG_DIR, CONFIG_DIR_CANON, "bin"),
+  ...anchorVariants(CONFIG_DIR, CONFIG_DIR_CANON, "command"),
+  ...anchorVariants(APPROVALS_DIR, APPROVALS_DIR_CANON),
+  ...anchorVariants(AUDIT_DIR, AUDIT_DIR_CANON),
+])
 
 function isExempt(target: string): boolean {
   return READ_EXEMPT.some((dir) => isUnder(target, dir))
@@ -310,15 +380,6 @@ function isWriteDenied(target: string): boolean {
   return WRITE_DENY.some((dir) => isUnder(target, dir))
 }
 
-/** Realpath when possible, the input path otherwise. */
-function realpathOr(p: string): string {
-  try {
-    return fs.realpathSync(p)
-  } catch {
-    return p
-  }
-}
-
 /**
  * Two roots are the same project when their resolved realpaths agree. A project
  * reached through a symlinked parent is one root viewed two ways, not an escape.
@@ -326,7 +387,7 @@ function realpathOr(p: string): string {
 function sameRoot(a: string, b: string): boolean {
   if (path.resolve(a) === path.resolve(b)) return true
   try {
-    return fs.realpathSync(a) === fs.realpathSync(b)
+    return fs.realpathSync.native(a) === fs.realpathSync.native(b)
   } catch {
     return false
   }

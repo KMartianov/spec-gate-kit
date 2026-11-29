@@ -154,9 +154,10 @@ function childEnv(home: string, extra: Record<string, string> = {}): NodeJS.Proc
   return { ...env, ...extra }
 }
 
-function runChild(env: NodeJS.ProcessEnv, script: string = CHILD_SCRIPT): void {
+function runChild(env: NodeJS.ProcessEnv, script: string = CHILD_SCRIPT): string {
   const res = spawnSync(process.execPath, [script], { env, encoding: "utf8" })
   assert.equal(res.status, 0, `child failed (status ${res.status}):\n${res.stdout}\n${res.stderr}`)
+  return res.stdout
 }
 
 // --- fault-injection child (B2/B3: retry after a failed audit write) --------
@@ -192,6 +193,41 @@ writeFileSync(
     'mkdirSync(process.env.CHILD_BLOCKER, { recursive: true })',
     "await fire()",
     'process.stdout.write("FAULT_OK\\n")',
+    "",
+  ].join("\n"),
+  "utf8",
+)
+
+// --- symlinked trust-anchor child (C1: both spellings of an anchor root) ----
+//
+// The plugin resolves CONFIG_DIR / APPROVALS_DIR / AUDIT_DIR once at import
+// time. This child gets a HOME whose `.config/opencode` and `.local/share/
+// opencode` are symlinks to separate real trees, fires one writer tool per
+// target, and reports the verdict for each — so the canonical spelling of the
+// anchors (the link target) must be refused exactly like the literal one.
+
+const ANCHOR_SCRIPT = path.join(BASE, "anchor-child.mjs")
+writeFileSync(
+  ANCHOR_SCRIPT,
+  [
+    'import { pathToFileURL } from "node:url"',
+    "const mod = await import(pathToFileURL(process.env.CHILD_PLUGIN).href)",
+    "const hooks = await mod.SpecGate({ directory: process.env.CHILD_DIR })",
+    'const before = hooks["tool.execute.before"]',
+    "const results = []",
+    "for (const target of JSON.parse(process.env.CHILD_TARGETS)) {",
+    "  let message = null",
+    "  try {",
+    "    await before(",
+    '      { tool: "write", sessionID: "ses_anchor", callID: "call_anchor" },',
+    "      { args: { filePath: target } },",
+    "    )",
+    "  } catch (err) {",
+    "    message = err.message",
+    "  }",
+    "  results.push({ target, message })",
+    "}",
+    "process.stdout.write(JSON.stringify(results))",
     "",
   ].join("\n"),
   "utf8",
@@ -948,4 +984,102 @@ test("38. resolveTarget keeps logical and canonical views (and canonicalize stay
   assert.equal(resolved.canonical, path.join(real, "src", "a.ts"))
   assert.equal(resolved.dangling, false)
   assert.equal(__test.canonicalize("src/../src/a.ts", root), resolved.canonical)
+})
+
+test("39. a raw '..' after a symlink resolves against the link target, not lexically", async () => {
+  const root = makeScopedProject("symlink-dotdot", ["**"])
+  approve(root)
+  const realRoot = realpathSync(root)
+  const realBase = realpathSync(BASE)
+
+  // A link whose `..` stays inside the project: canonical follows the link
+  // target, and the write remains covered by the mandate.
+  mkdirSync(path.join(root, "src", "nested"), { recursive: true })
+  symlinkSync(path.join(root, "src", "nested"), path.join(root, "src", "up"), "dir")
+  const inside = `${root}/src/up/../ok.ts`
+  const insideResolved = __test.resolveTarget(inside, root)
+  assert.equal(insideResolved.logical, path.join(root, "src", "ok.ts"))
+  assert.equal(insideResolved.canonical, path.join(realRoot, "src", "ok.ts"))
+  assert.equal(insideResolved.dangling, false)
+  await expectAllowed(root, "write", { filePath: inside })
+
+  // A link that leaves the project: the collapsed logical form still matches
+  // `allow: ["**"]`, but the real target is `<base>/evil.ts` -> path-escape.
+  const outside = path.join(BASE, "outside-dotdot")
+  mkdirSync(outside, { recursive: true })
+  symlinkSync(outside, path.join(root, "src", "out"), "dir")
+  const escape = `${root}/src/out/../evil.ts`
+  const escapeResolved = __test.resolveTarget(escape, root)
+  assert.equal(escapeResolved.logical, path.join(root, "src", "evil.ts"))
+  assert.equal(escapeResolved.canonical, path.join(realBase, "evil.ts"))
+  const msg = await expectBlocked(root, "write", { filePath: escape })
+  assert.match(msg, /path-escape/)
+  assert.equal(JSON.parse(auditLines().at(-1)!).reason, "path-escape")
+
+  // The same shape through a symlinked `.slim/drafts` scratch zone: `..` after
+  // the link must not turn the always-writable drafts exemption into docs (or
+  // any other path) access.
+  const draftsRoot = makeProject("drafts-dotdot", true)
+  const scratch = path.join(BASE, "scratch-dotdot")
+  mkdirSync(scratch, { recursive: true })
+  symlinkSync(scratch, path.join(draftsRoot, ".slim", "drafts"), "dir")
+  const draftEscape = `${draftsRoot}/.slim/drafts/../docs/x.md`
+  const draftResolved = __test.resolveTarget(draftEscape, draftsRoot)
+  // Lexical collapse turns `.slim/drafts/..` into `.slim`; the kernel goes to
+  // the link target's parent instead.
+  assert.equal(draftResolved.logical, path.join(draftsRoot, ".slim", "docs", "x.md"))
+  assert.equal(draftResolved.canonical, path.join(realBase, "docs", "x.md"))
+  assert.match(await expectBlocked(draftsRoot, "write", { filePath: draftEscape }), /path-escape/)
+})
+
+test("40. a symlinked config/data root cannot smuggle writes past the trust anchors (fresh process)", () => {
+  const home = mkdtempSync(path.join(tmpdir(), "spec-gate-anchors-"))
+  const configReal = path.join(home, "opt-oc-config")
+  const dataReal = path.join(home, "opt-oc-data")
+  mkdirSync(path.join(configReal, "plugins"), { recursive: true })
+  mkdirSync(path.join(configReal, "bin"), { recursive: true })
+  mkdirSync(path.join(dataReal, "approvals"), { recursive: true })
+  mkdirSync(path.join(dataReal, "audit"), { recursive: true })
+  mkdirSync(path.join(home, ".config"), { recursive: true })
+  mkdirSync(path.join(home, ".local", "share"), { recursive: true })
+  symlinkSync(configReal, path.join(home, ".config", "opencode"), "dir")
+  symlinkSync(dataReal, path.join(home, ".local", "share", "opencode"), "dir")
+
+  const blockedTargets = [
+    // canonical spelling (what a target realpaths to when the root is a link)
+    path.join(configReal, "plugins", "spec-gate.ts"),
+    path.join(configReal, "bin", "spec-approve"),
+    path.join(dataReal, "approvals", "forged.json"),
+    path.join(dataReal, "audit", "spec-gate.jsonl"),
+    // literal spelling must keep working as well
+    path.join(home, ".config", "opencode", "plugins", "spec-gate.ts"),
+  ]
+  const allowedTarget = path.join(configReal, "skills", "note.md")
+
+  try {
+    const stdout = runChild(
+      childEnv(home, {
+        CHILD_DIR: home,
+        CHILD_TARGETS: JSON.stringify([...blockedTargets, allowedTarget]),
+      }),
+      ANCHOR_SCRIPT,
+    )
+    const results = JSON.parse(stdout.trim().split("\n").at(-1)!) as Array<{
+      target: string
+      message: string | null
+    }>
+    assert.equal(results.length, blockedTargets.length + 1)
+    for (const result of results.slice(0, blockedTargets.length)) {
+      assert.ok(result.message, `expected a block for ${result.target}`)
+      assert.match(result.message!, /\[SPEC-GATE BLOCKED\]/)
+      assert.match(result.message!, /trust-anchor/)
+    }
+    assert.equal(
+      results.at(-1)!.message,
+      null,
+      "a non-anchor path under the symlinked config root stays writable",
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
 })

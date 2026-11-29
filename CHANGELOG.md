@@ -13,28 +13,38 @@ tool-запись не подделывает якоря гейта, symlink н�
 
 ### Added
 - **Approval truthfulness:** `spec-approve --record-missing`; режимы `recorded`
-  (одиночная цель) и `needs-record` (bulk, exit 3); `--restamp` печатает diff и
-  пишет аддитивные поля записи `previous_sha256`, `scope_allow`, `scope_deny`,
-  `dod_ids`, `retention`.
+  (одиночная цель; `approved_at` = момент записи, текстовая дата — только
+  `claimed_stamp` для audit) и `needs-record` (bulk, exit 3); `--restamp` печатает
+  diff и пишет аддитивные поля записи `claimed_stamp`, `previous_sha256`,
+  `scope_allow`, `scope_deny`, `dod_ids`, `retention`.
 - **Trust anchors:** tool-запись в `~/.config/opencode/{plugins,bin,command}/**`,
-  `approvals/**`, `audit/**` блокируется как `trust-anchor`; чтение тех же путей
-  разрешено. `bash` остаётся честным обходом.
+  `approvals/**`, `audit/**` блокируется как `trust-anchor`, в literal и
+  canonical написании symlinked-корня; чтение тех же путей разрешено. `bash`
+  остаётся честным обходом.
 - **Gate-control:** `<root>/.slim/GATE-OFF` и `<root>/ARCH.md` hardcoded и
   human-only для любого writer, независимо от `scope`; созданный человеком
   `GATE-OFF` по-прежнему открывает проект.
-- **Logical + canonical path:** `path-escape` для symlink наружу; `docs/**`
-  проверяется по обоим видам; `docs -> documentation` и dangling symlink
-  fail-closed.
+- **Logical + canonical path:** `path-escape` для symlink наружу, в том числе для
+  raw `..` после symlink (резолвится от target ссылки); `docs/**` проверяется по
+  обоим видам; `docs -> documentation` и dangling symlink fail-closed.
 - **DoD id safety:** один strict-парсер (`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`);
   unsafe/duplicate id отвергаются в `spec-approve`, `dod-run`, `spec-preflight`,
   а `spec-status` даёт `INVALID` (exit 1); evidence читается только из
   `verify/<id>.json`.
 - **`dod-run` approval gate:** без валидного approval для текущих байтов — exit 2,
-  ничего не исполняется, evidence не пишется; `wave-run --execute` наследует это
-  через `dod-run`.
-- **`spec-status`:** `--approvals-dir` + `OPENCODE_APPROVALS_DIR`; `--brief`
-  печатает `orphans: evidence=N approval=M retired=R`; `retired` отделён от
-  `orphan`; индекс/`undeclared`/`archive/**` дают `state: null`.
+  ничего не исполняется, evidence не пишется; store фиксирован
+  (`spec_scope.APPROVALS_DIR`, без `--approvals-dir`/env), digest перепроверяется
+  перед первым чеком (TOCTOU guard).
+- **`wave-run` evidence fan-out:** `--execute` гоняет representative через sibling
+  `dod-run` (sibling предпочтительнее `$PATH`), затем сам пишет evidence остальным
+  членам: только same-spec/same-`spec_sha256` перезаписывается,
+  foreign/unparseable evidence остаётся byte-identical, `spec`/`executed_spec`
+  root-relative, duplicate id — отказ группы, draft/unapproved исключены, exit 1
+  на refused/not-green группе; store фиксирован.
+- **`spec-status`:** `--approvals-dir` + `OPENCODE_APPROVALS_DIR` (reader/approval
+  CLI; `dod-run`/`wave-run` их игнорируют); `--brief` печатает
+  `orphans: evidence=N approval=M retired=R`; `retired` отделён от `orphan`;
+  индекс/`undeclared`/`archive/**` дают `state: null`.
 - **`spec-retire`:** печатает `deny`-set, который перестаёт действовать; `--done`
   и `--force` взаимоисключающие; `INVALID` не ретирится даже с `--force`.
 - **Conflict-check:** warning `conflict-check-unavailable` без git; conservative
@@ -46,8 +56,9 @@ tool-запись не подделывает якоря гейта, symlink н�
 - `spec-approve`: `unchanged` — только валидная запись с совпадающим
   `spec_sha256` (ничего не пишется, `approved_at` не обновляется); правка
   одобренной спеки требует `--restamp`; text-approved без записи не одобряется
-  bulk-режимом автоматически. `--all`/`--changed` пропускают DONE, индексы,
-  `undeclared` и `needs-record`.
+  bulk-режимом автоматически, а `recorded` ставит `approved_at` = now и хранит
+  текстовый штамп только как `claimed_stamp` (audit; aging не двигает).
+  `--all`/`--changed` пропускают DONE, индексы, `undeclared` и `needs-record`.
 - Больше одного `scope`/`dod`-фенса — отказ `spec-approve` (first-wins читателя
   не должен расходиться с проверенным блоком).
 - `spec-status`/`contract_state` используют один renderer; битый/unsafe/duplicate
@@ -61,6 +72,9 @@ tool-запись не подделывает якоря гейта, symlink н�
   имя approval-записи `<16hex>-<slug>.json`, `--aging-days` вместо `--aging N`,
   актуальные состояния портфеля — через `spec-status`/`ROADMAP.md`, а не
   захардкоженный список.
+- Docs: убраны ложные формулировки «`wave-run` только делегирует `dod-run`» и
+  «общий store resolver с `dod-run`»; `dod-run`/`wave-run` документированы как
+  fixed-store, LOC-числа удалены (см. `wc -l`).
 - Убрана двусмысленность `spec-retire`: агент — только `--done`;
   `--force`/`Retention: standing` — человеку.
 - `AGENTS.md`: `--all` больше не описан как «одобряет все контракты» — он

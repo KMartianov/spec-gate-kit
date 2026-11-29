@@ -17,7 +17,7 @@
     "bin/dod-run": {
       "mode": "0755",
       "pack": "core",
-      "sha256": "e4d9930e679e81ade549e10bb8bf232084f570067233be6b2ddd7f2984dbd088",
+      "sha256": "f2996859c27ed3f684d9b93fce03812a5d86fee1a6fded8372b4f42172e1c542",
       "source": "config/bin/dod-run",
       "type": "file"
     },
@@ -38,7 +38,7 @@
     "bin/spec-approve": {
       "mode": "0755",
       "pack": "core",
-      "sha256": "d73c31155cdeb824a027e3889074f213bbd9e0a4295ee89cc38ee0a4be52b1f3",
+      "sha256": "77b06975670ddf431c30c0a473a80cb83e5969cdd04e54ac60222dc6a6a48648",
       "source": "config/bin/spec-approve",
       "type": "file"
     },
@@ -87,7 +87,7 @@
     "bin/wave-run": {
       "mode": "0755",
       "pack": "core",
-      "sha256": "4e02037a06ec11c3951ee4b21ff55f53c698518f24ae666bc2fd694e289aeeee",
+      "sha256": "7e5b30a6ea3d22fa42cff9e11a5a0ef3d6d1ebb8a3ae0f09a15d8c60c49c7419",
       "source": "config/bin/wave-run",
       "type": "file"
     },
@@ -164,7 +164,7 @@
     "oh-my-opencode-slim/orchestrator_append.md": {
       "mode": "0644",
       "pack": "agents",
-      "sha256": "dacefebd5a547637b4456966d2cd30b394d60fd4ba0b01553f8051ca87946b52",
+      "sha256": "430163528632e8f65eb386f19e9802c072e87ede429403a28a73b33b927fee32",
       "source": "config/oh-my-opencode-slim/orchestrator_append.md",
       "type": "file"
     },
@@ -178,7 +178,7 @@
     "plugins/spec-gate.ts": {
       "mode": "0644",
       "pack": "core",
-      "sha256": "def3acc1a5724630b491f53300b7a40d35396dd78e5e842276a5a31ebb0e5efa",
+      "sha256": "8117380ca80e1d3887e97cd49b50f4581c0de653d5e894e180880340eddb9199",
       "source": "config/plugins/spec-gate.ts",
       "type": "file"
     },
@@ -415,7 +415,7 @@
   "manifest_note": "hashes confirm bytes, not authenticity",
   "schema_version": 1,
   "source": {
-    "commit": "b8a85540c740970ad603c3cc37b71195a2983486",
+    "commit": "10230f5f8dbb6e88cc7c6fda5242b988005a921e",
     "dirty": true,
     "kind": "checkout"
   },

@@ -41,25 +41,27 @@
 
 ### `config/` — CLI, плагин, чекер
 
-| Путь | LOC | Что это |
-|---|---|---|
-| `config/plugins/spec-gate.ts` | 1563 | Сам гейт: `tool.execute.before`, trust anchors, logical/canonical пути, allow/block, аудит-JSONL |
-| `config/plugins/__tests__/spec-gate.test.ts` | 951 | Тесты гейта (`node --test`), включая fail-closed разбор путей и gate-control |
-| `config/bin/spec-approve` | 1346 | Одобрение контракта человеком: `unchanged` только по валидной записи, `--restamp` с diff, `--record-missing`; conflict-чек против valid approvals |
-| `config/bin/spec-revoke` | 388 | Отзыв одобрения (ревертит статус; удаляет записи только отозванных спек) |
-| `config/bin/spec-status` | 754 | `INTAKE → … → DONE`, read-only, multi-spec, `--json`, `--brief/--aging-days`, `--approvals-dir`; `INVALID` — exit 1 |
-| `config/bin/spec-retire` | 433 | `DONE → archive/**` без удаления; печатает исчезающий `deny`-set; `--done`/`--force` взаимоисключающие |
-| `config/bin/spec-new` | 299 | Скаффолд проекта: спека, `.slim/drafts/`, Diátaxis-дерево, `docs/adr/`, README, `.gitignore`, `git init` |
-| `config/bin/dod-run` | 619 | Исполнение `dod`-чеков → `verify/<id>.json` (evidence v2); требует валидный approval, иначе exit 2 без записи |
-| `config/bin/docs-lint` | 474 | Линт контрактов: статус, `scope`, ADR-ссылки, коллизии `dod.id` |
-| `config/bin/spec-preflight` | 684 | Read-only pre-approval линт: deny-shadow, no-git/pattern warning, dod-history, policy, heavy-дубли |
-| `config/bin/wave-run` | 522 | Волна по контрактам; `--dry-run` по умолчанию, `--execute` → делегирует `dod-run` (и наследует его approval-gate) |
-| `config/bin/gate-off`, `config/bin/gate-on` | 93 / 87 | Локальный escape hatch (`<root>/.slim/GATE-OFF`) — только человеку |
-| `config/bin/spec_scope.py` | 2085 | `scope`/glob, strict `dod` ids, `approval_conflicts`, единый `evidence_state`, resolver `--approvals-dir`/env |
-| `config/tools/gov/check_portability.py` | 746 | Исполняемый чекер портируемости: `paths` / `config` / `install` (stdlib) |
-| `config/tools/gov/kit.py` | 477 | CLI managed supply: `build/plan/apply/verify/adopt`, exit 0/1/2/3 |
-| `config/tools/gov/kit_manifest.py` | 1577 | Манифест, классификация, path safety, atomic apply, manifest last |
-| `config/tools/gov/scope_vectors.json` | 32 | Вектор-кейсы glob-семантики `scope` |
+LOC здесь не фиксируются (они гниют): `wc -l <path>` или `git log`.
+
+| Путь | Что это |
+|---|---|
+| `config/plugins/spec-gate.ts` | Сам гейт: `tool.execute.before`, trust anchors (literal + canonical), raw-`..`/symlink пути, gate-control, allow/block, аудит-JSONL |
+| `config/plugins/__tests__/spec-gate.test.ts` | Тесты гейта (`node --test`), включая raw `..`, symlinked anchors, gate-control |
+| `config/bin/spec-approve` | Одобрение контракта человеком: truthful `unchanged`/`recorded`/`needs-record`, `--restamp` с diff, `claimed_stamp` (audit), conflict-чек против valid approvals |
+| `config/bin/spec-revoke` | Отзыв одобрения (ревертит статус; удаляет записи только отозванных спек) |
+| `config/bin/spec-status` | `INTAKE → … → DONE`, read-only, multi-spec, `--json`, `--brief/--aging-days`, `--approvals-dir`/env; `INVALID` — exit 1 |
+| `config/bin/spec-retire` | `DONE → archive/**` без удаления; печатает исчезающий `deny`-set; `--done`/`--force` взаимоисключающие |
+| `config/bin/spec-new` | Скаффолд проекта: спека, `.slim/drafts/`, Diátaxis-дерево, `docs/adr/`, README, `.gitignore`, `git init` |
+| `config/bin/dod-run` | Исполнение `dod`-чеков → `verify/<id>.json`; требует валидный approval, хранит store фиксированно (без flag/env), TOCTOU-проверка digest |
+| `config/bin/docs-lint` | Линт контрактов: статус, `scope`, ADR-ссылки, коллизии `dod.id` |
+| `config/bin/spec-preflight` | Read-only pre-approval линт: deny-shadow, no-git/pattern warning, dod-history, policy, heavy-дубли |
+| `config/bin/wave-run` | Волна по контрактам; `--execute` гоняет representative через sibling `dod-run`, затем пишет member evidence с guard; store фиксирован |
+| `config/bin/gate-off`, `config/bin/gate-on` | Локальный escape hatch (`<root>/.slim/GATE-OFF`) — только человеку |
+| `config/bin/spec_scope.py` | `scope`/glob, strict `dod` ids, `approval_conflicts`, единый `evidence_state`, resolver helper для CLI с flag/env |
+| `config/tools/gov/check_portability.py` | Исполняемый чекер портируемости: `paths` / `config` / `install` (stdlib) |
+| `config/tools/gov/kit.py` | CLI managed supply: `build/plan/apply/verify/adopt`, exit 0/1/2/3 |
+| `config/tools/gov/kit_manifest.py` | Манифест, классификация, path safety, atomic apply, manifest last |
+| `config/tools/gov/scope_vectors.json` | Вектор-кейсы glob-семантики `scope` |
 
 **Тесты CLI** — `config/bin/tests/*.py` (16 файлов; число строк не фиксируется):
 `test_audit_verify.py`, `test_docs_lint.py`, `test_dod_run.py`,
@@ -89,8 +91,10 @@
   → извлечение целей (writer без разбираемых путей блокируется fail-closed) →
   **trust anchors** (tool-запись в `~/.config/opencode/{plugins,bin,command}/**`,
   `~/.local/share/opencode/approvals/**`, `~/.local/share/opencode/audit/**` →
-  `trust-anchor`; чтение разрешено) → logical- и canonical-root каждого target
-  (`path-escape`, если один вид внутри проекта, другой — вне) → exempt только для
+  `trust-anchor`; чтение разрешено; literal **и** canonical написание
+  symlinked-корня одинаково блокируются) → logical- и canonical-root каждого
+  target (`path-escape`, если один вид внутри проекта, другой — вне; raw `..`
+  после symlink резолвится от target ссылки, как в ядре) → exempt только для
   не-anchor путей (`~/.config/opencode/**`, `/tmp/opencode/**`) →
   **`docs/**` запрещён по logical И canonical**
   (alias/dangling symlink не обходит) → **gate-control** (`<root>/.slim/GATE-OFF`,
@@ -122,7 +126,9 @@
   обычный `spec-approve` откажется (exit 2) и покажет `previous_sha256`,
   `scope.allow/deny`, `dod` ids и `Retention`; повторное одобрение — только
   `--restamp` (печатает diff и перештамповывает). Text-approved спека без записи
-  (клон/потерянный store) для одиночной цели даёт `recorded`; `--all`/`--changed`
+  (клон/потерянный store) для одиночной цели даёт `recorded`: `approved_at`
+  становится моментом записи, а заявленный в тексте штамп хранится отдельно
+  как `claimed_stamp` (audit; aging не двигает). `--all`/`--changed`
   пропускают её как `needs-record` (exit 3), пока человек не передаст
   `--record-missing` или `--restamp`. `--all`/`--changed` также пропускают DONE,
   индексы и `undeclared`; `--include-done` снимает только DONE-фильтр. Запись
@@ -144,14 +150,25 @@
   `standing`; project-level `orphans` печатается отдельно:
   `orphans: evidence=N approval=M retired=R` (`retired` — санкционированный
   retire, не orphan), а project-level флаги не зеркалятся в каждый контракт.
-  `--approvals-dir PATH`/`OPENCODE_APPROVALS_DIR` выбирает store.
+  `--approvals-dir PATH`/`OPENCODE_APPROVALS_DIR` выбирает store для
+  `spec-status`/`spec-approve`/`spec-retire`/`spec-preflight`/`spec-revoke`;
+  `dod-run`/`wave-run` намеренно используют фиксированный host store и
+  игнорируют оба.
 - **DoD.** Фенс `dod` с `{"checks":[{"id","cmd"}]}`; `dod-run` требует валидный
   approval для текущих байтов (иначе exit 2, ничего не исполняется и evidence не
-  пишется), отклоняет destructive-команды до запуска (таймаут 900 с ⇒
-  `exit_code 124`) и пишет только `verify/<id>.json`. Id проверяется строго:
+  пишется), сверяет digest повторно прочитанных байтов перед первым чеком
+  (TOCTOU guard), отклоняет destructive-команды до запуска (таймаут 900 с ⇒
+  `exit_code 124`) и пишет только `verify/<id>.json`. Store фиксирован
+  (`spec_scope.APPROVALS_DIR`), без `--approvals-dir`/env. Id проверяется строго:
   `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`; unsafe/duplicate id — отказ в
   `spec-approve`/`dod-run`/`spec-preflight` и `INVALID` (exit 1) в `spec-status`;
   evidence вне `verify/` не читается.
+- **Волна.** `wave-run` планирует только active approved contracts (draft/
+  unapproved исключены); duplicate check id у двух членов — группа отказана без
+  исполнения. `--execute` запускает representative через sibling `dod-run`
+  (sibling предпочтительнее `$PATH`), затем сам пишет evidence остальным членам:
+  чужой/устаревший digest или unparseable member evidence не перезаписывается,
+  `spec` — root-relative; exit 1, если хоть одна группа отказана или не зелёная.
 - **Состояние выводится, не хранится** (`INTAKE → SPEC_DESIGN → APPROVED → VERIFY →
   DONE`). `DONE` требует по каждому чеку `exit_code == 0`, совпадения `spec_sha256`,
   `git_head == HEAD` и `tree_dirty == false`:
@@ -229,10 +246,10 @@ CI (`.github/workflows/ci.yml`) на push/PR гоняет pytest, node-тест�
 | `файл:line` | Что заменить |
 |---|---|
 | `config/command/spec-approve.md:9` | Абсолютный путь в `!`-строке TUI-команды — на путь целевой машины. **Правит только человек**: файл лежит в `deny`-зоне `config/command/**`, агент писать в него не вправе (GOV-2). |
-| `config/AGENTS.md:464,466` | Пути Python-окружения (`~/ml_base/.venv`, `uv pip …`) |
-| `config/AGENTS.md:467,469` | Локальные проекты/conda (`~/Projects/…`, `~/.conda/envs/…`) |
-| `config/AGENTS.md:286-297` | Таблица моделей/ролей (`opencode-go/*`) и их варианты |
-| `config/AGENTS.md:340-344` | Таблица councillors (`@council`) |
+| `config/AGENTS.md:487,489` | Пути Python-окружения (`~/ml_base/.venv`, `uv pip …`) |
+| `config/AGENTS.md:490,492` | Локальные проекты/conda (`~/Projects/…`, `~/.conda/envs/…`) |
+| `config/AGENTS.md:309-320` | Таблица моделей/ролей (`opencode-go/*`) и их варианты |
+| `config/AGENTS.md:363-367` | Таблица councillors (`@council`) |
 | `config/opencode.json:5` | `permission.external_directory` (`*` deny, `~/Projects/**`, `/tmp/opencode/**`) — под вашу машину. Каталоги живой конфигурации OpenCode сюда добавлять **нельзя**. |
 | `config/opencode.json:318` | MCP `serena` (`command`) — бинарь берётся из `$PATH` |
 | `config/opencode.json:329` | MCP `jupyter` (`JUPYTER_URL`, `JUPYTER_TOKEN`) |
@@ -309,6 +326,11 @@ Feedback-правило источника: editing spec invalidates approval **
 - **0.4.1 не чинит** freshness/`scope_sha256` (нужно решение с ADR), worktree
   lanes, repo-scoped approvals, namespaced evidence и manifest selection/verify.
   Это отдельные контракты; здесь менялась только целостность гейта.
+- **Что гейт не держит.** Вложенный `.git` под gated root создаёт намеренную
+  repo-границу и может работать как agent-writable off-switch (`findRoot`
+  останавливается на `.git`); непокрытая конфигурация (`opencode.json`,
+  `skills/**`, `AGENTS.md`) не является tool-gate anchor; `bash` остаётся общим
+  обходом. Это ограничения модели, а не новые гарантии.
 - **Тампер-эвиденс, не тампер-пруф.** Цепочка `prev_hash` в журнале аудита
   (`audit-chain-p0`) обнаруживает случайные повреждения, усечение и вырезание строк
   в середине, но **не** останавливает злонамеренную полную перезапись процессом с

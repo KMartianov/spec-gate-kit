@@ -17,8 +17,10 @@ $$
 
 The default (dry-run) invocation must write nothing at all.  ``HOME`` is
 redirected to a fixture directory, so the real approvals store is never read or
-written; ``$PATH`` is stripped of any stray ``dod-run`` so the sibling shipped
-next to ``wave-run`` is the binary under test.  Stdlib + pytest only.
+written, and ``wave-run`` pins that host store (``OPENCODE_APPROVALS_DIR`` is
+ignored).  ``dod-run`` is the sibling shipped next to ``wave-run``; a stray
+``dod-run`` earlier on ``$PATH`` must never be the one that executes.  Stdlib +
+pytest only.
 """
 
 from __future__ import annotations
@@ -116,14 +118,13 @@ def approve_fixture(root: Path, home: Path, spec: Path) -> None:
     )
 
 
-def make_project(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
-    """One committed repo, two approved contracts with one canonical command."""
+def make_project_with(tmp_path: Path, specs: dict[str, str]) -> tuple[Path, Path, dict[str, Path]]:
+    """One committed repo with one approved contract per ``{slug: check_id}``."""
     root = tmp_path / "proj"
     (root / ".slim" / "spec").mkdir(parents=True)
     (root / "src").mkdir()
     (root / "src" / "common.py").write_text("# common\n", encoding="utf-8")
-    alpha = write_spec(root, "alpha", "a1")
-    beta = write_spec(root, "beta", "b1")
+    paths = {slug: write_spec(root, slug, check_id) for slug, check_id in specs.items()}
     git(root, "init", "-q")
     git(root, "add", "-A")
     git(
@@ -140,29 +141,50 @@ def make_project(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
         "fixture",
     )
     home = tmp_path / "home"
-    approve_fixture(root, home, alpha)
-    approve_fixture(root, home, beta)
-    return root, home, alpha, beta
+    for path in paths.values():
+        approve_fixture(root, home, path)
+    return root, home, paths
 
 
-def path_without_a_stray_dod_run() -> str:
-    """$PATH minus any directory that would shadow the shipped sibling."""
-    entries = []
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        if entry and (Path(entry) / "dod-run").exists():
-            continue
-        entries.append(entry)
-    return os.pathsep.join(entries)
+def make_project(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
+    """One committed repo, two approved contracts with one canonical command."""
+    root, home, paths = make_project_with(tmp_path, {"alpha": "a1", "beta": "b1"})
+    return root, home, paths["alpha"], paths["beta"]
 
 
-def run(root: Path, home: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def path_with_a_stray_dod_run(tmp_path: Path) -> Path:
+    """A ``dod-run`` earlier on ``$PATH`` that must never be executed."""
+    fakebin = tmp_path / "fakebin"
+    fakebin.mkdir()
+    fake = fakebin / "dod-run"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os\n"
+        "import sys\n"
+        "from pathlib import Path\n"
+        "\n"
+        "Path(os.environ['FAKE_PATH_MARKER']).write_text('path dod-run ran\\n', encoding='utf-8')\n"
+        "print('path dod-run: should never run', file=sys.stderr)\n"
+        "sys.exit(99)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    return fakebin
+
+
+def run(
+    root: Path,
+    home: Path,
+    *args: str,
+    env_extra: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     home.mkdir(parents=True, exist_ok=True)
     env = {
         **os.environ,
         "HOME": str(home),
-        "PATH": path_without_a_stray_dod_run(),
         "PYTHONDONTWRITEBYTECODE": "1",
     }
+    env.update(env_extra or {})
     return subprocess.run(
         [sys.executable, str(WAVE), *args],
         cwd=root,
@@ -236,13 +258,91 @@ def test_execute_through_real_dod_run_writes_fresh_evidence(tmp_path: Path) -> N
     # Representative: plain dod-run evidence v2, attested to the current revision.
     assert a1["check"] == "a1" and a1["exit_code"] == 0
     assert a1["git_head"] == head and a1["tree_dirty"] is False
+    assert a1["spec"] == ".slim/spec/alpha.md"
     assert a1["spec_sha256"] == sha_file(alpha)
     assert "via" not in a1
     # Member: its own identity plus explicit provenance for the substitution.
     assert b1["check"] == "b1" and b1["exit_code"] == 0
+    assert b1["spec"] == ".slim/spec/beta.md"
     assert b1["spec_sha256"] == sha_file(beta)
     assert b1["via"] == "wave-run"
     assert b1["canon"] == "true"
-    assert b1["executed_spec"] == str(alpha.resolve())
+    assert b1["executed_spec"] == ".slim/spec/alpha.md"
     assert b1["representative_id"] == "a1"
     assert b1["git_head"] == head and b1["tree_dirty"] is False
+
+
+# ---------------------------------------------------------------------------
+# Pinned approvals, sibling dod-run, and the flat evidence store
+# ---------------------------------------------------------------------------
+
+
+def test_path_dod_run_is_never_used(tmp_path: Path) -> None:
+    root, home, _alpha, _beta = make_project(tmp_path)
+    fakebin = path_with_a_stray_dod_run(tmp_path)
+    marker = tmp_path / "path-dod-run-ran"
+
+    result = run(
+        root,
+        home,
+        "--execute",
+        "--json",
+        env_extra={
+            "PATH": str(fakebin) + os.pathsep + os.environ.get("PATH", ""),
+            "FAKE_PATH_MARKER": str(marker),
+        },
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not marker.exists(), "the $PATH dod-run must not be used"
+    assert (root / "verify" / "a1.json").is_file()
+    assert (root / "verify" / "b1.json").is_file()
+
+
+def test_env_approval_store_is_ignored(tmp_path: Path) -> None:
+    root, home, _alpha, _beta = make_project(tmp_path)
+    bogus = tmp_path / "bogus-approvals"  # empty: must not hide the host records
+
+    result = run(root, home, "--execute", "--json", env_extra={"OPENCODE_APPPROVALS_DIR": str(bogus)})
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["warnings"] == []
+    assert len(payload["plan"]) == 1
+    assert (root / "verify" / "a1.json").is_file()
+    assert not bogus.exists(), "the override must not be read or created"
+
+
+def test_duplicate_check_id_refuses_the_group(tmp_path: Path) -> None:
+    root, home, _paths = make_project_with(tmp_path, {"alpha": "shared", "beta": "shared"})
+
+    result = run(root, home, "--execute", "--json")
+
+    assert result.returncode == 1, result.stdout
+    payload = json.loads(result.stdout)
+    assert [group["status"] for group in payload["plan"]] == ["refused"]
+    assert payload["results"][0]["dod_run_exit"] is None
+    assert payload["results"][0]["exit_code"] is None
+    assert not (root / "verify").exists()
+
+
+def test_foreign_member_evidence_is_not_overwritten(tmp_path: Path) -> None:
+    root, home, _alpha, _beta = make_project(tmp_path)
+    (root / "verify").mkdir()
+    target = root / "verify" / "b1.json"
+    target.write_text(
+        json.dumps({"check": "b1", "spec": ".slim/spec/gamma.md", "spec_sha256": "0" * 64})
+        + "\n",
+        encoding="utf-8",
+    )
+    before = target.read_bytes()
+
+    result = run(root, home, "--execute", "--json")
+
+    assert result.returncode == 1, result.stdout
+    outcome = json.loads(result.stdout)["results"][0]
+    assert outcome["members_written"] == []
+    assert outcome["members_skipped"] == ["b1"]
+    assert any("refusing to overwrite" in message for message in outcome["errors"])
+    assert target.read_bytes() == before
+    assert (root / "verify" / "a1.json").is_file()

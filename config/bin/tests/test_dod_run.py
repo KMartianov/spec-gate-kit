@@ -18,6 +18,8 @@ fixture checks are instant (``cmd: "true"``).  Stdlib + pytest only.
 from __future__ import annotations
 
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
@@ -299,6 +301,58 @@ def test_approvals_dir_flag_is_not_supported(tmp_path: Path, form: str) -> None:
     assert result.returncode == 1, result.stderr
     assert "unknown option: --approvals-dir" in result.stderr
     assert not (root / "verify").exists()
+
+
+def load_cli_module():
+    """Import ``bin/dod-run`` (extensionless) as a module for hooked tests."""
+    loader = importlib.machinery.SourceFileLoader("dod_run_cli", str(CLI))
+    spec = importlib.util.spec_from_loader("dod_run_cli", loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def test_spec_swapped_between_gate_and_parse_is_refused(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """TOCTOU (P2 review): bytes #1 approved must equal bytes #2 executed.
+
+    The gate is hooked so the spec is rewritten *after* ``require_approval``
+    validated the old bytes and *before* ``main`` re-reads them for the ``dod``
+    parse.  The new ``cmd`` must never run: the digest comparison refuses with
+    exit 2 and no evidence is written.
+    """
+    approved_cmd = '{"checks": [{"id": "race", "cmd": "true"}]}'
+    root = make_project(tmp_path, dod_body=approved_cmd)
+    spec_path = root / ".slim" / "spec" / "alpha.md"
+    approve(root, spec_path)
+
+    module = load_cli_module()
+    monkeypatch.setattr(spec_scope, "APPROVALS_DIR", store_dir(root))
+    real_require = module.require_approval
+
+    def racing_require(root_arg: Path, spec_arg: Path) -> str:
+        approved = real_require(root_arg, spec_arg)  # validated read (bytes #1)
+        original = spec_path.read_text(encoding="utf-8")
+        swapped = original.replace('"cmd": "true"', '"cmd": "touch swapped.txt"')
+        assert swapped != original  # the swap really introduces a new command
+        spec_path.write_text(swapped, encoding="utf-8")  # before main's re-read
+        return approved
+
+    monkeypatch.setattr(module, "require_approval", racing_require)
+
+    with pytest.raises(SystemExit) as excinfo:
+        module.main(["dod-run", "--root", str(root), "--spec", "alpha"])
+
+    assert excinfo.value.code == 2
+    stderr = capsys.readouterr().err
+    assert "changed between the approval check and the execution read" in stderr
+    assert "no evidence was written" in stderr
+    assert not (root / "swapped.txt").exists()  # the unapproved cmd never ran
+    assert not (root / "verify").exists()  # nothing was recorded
 
 
 def test_list_is_gated_and_prints_for_approved(tmp_path: Path) -> None:
