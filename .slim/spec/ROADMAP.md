@@ -10,14 +10,14 @@
 
 | Slug | Состояние | Назначение |
 |---|---|---|
-| — | — | активных контрактов нет; следующий — `managed-supply-fix-p0` (draft ещё не создан) |
+| `freshness-hybrid-p0` | `draft` (ожидает human approve) | hybrid ancestry default; `ARCH.md` freshness.model hybrid/scope/head; optflow-seg precedence |
+| — | — | после неё — `managed-supply-fix-p0` |
 
 ## Очередь
 
 | Slug | Назначение |
 |---|---|
 | `managed-supply-fix-p0` | MS-01/02/03: selection, verify kind, полнота source-манифеста |
-| `freshness-decision` (ADR) | global cert / scope cert / hybrid ancestry; код — только после решения с научным руководителем |
 | `worktree-lanes-p0` | repo-scoped approvals, root-relative spec, namespaced evidence, lane-check |
 | `docs-lifecycle-p0` | `docs_profile` из `ARCH.md`, минимальный `spec-new`, docs-fresh только при потребителе |
 
