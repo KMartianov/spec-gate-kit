@@ -10,15 +10,17 @@
 
 | Slug | Состояние | Назначение |
 |---|---|---|
-| — | — | активных контрактов нет; следующий — `freshness-p0` (draft ещё не создан) |
+| `gate-integrity-p0` | `draft` (ожидает human approve) | approval truthfulness, trust anchors, logical path, DoD-id, drafts/orphans/state parity |
+| — | — | после неё — `managed-supply-fix-p0`; freshness — только после ADR |
 
 ## Очередь
 
 | Slug | Назначение |
 |---|---|
-| `freshness-p0` | `scope_sha256` freshness вместо HEAD-rule |
-| `worktree-lanes-p0` | repo-scoped approvals, root-relative spec, content-addressed records, lane-check |
-| `docs-lifecycle-p0` | `docs_profile` из `ARCH.md`, `docs-fresh`, минимальный `spec-new` |
+| `managed-supply-fix-p0` | MS-01/02/03: selection, verify kind, полнота source-манифеста |
+| `freshness-decision` (ADR) | global cert / scope cert / hybrid ancestry; код — только после решения |
+| `worktree-lanes-p0` | repo-scoped approvals, root-relative spec, namespaced evidence, lane-check |
+| `docs-lifecycle-p0` | `docs_profile` из `ARCH.md`, минимальный `spec-new`, docs-fresh только при потребителе |
 
 ## Архив
 
