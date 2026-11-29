@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "packs": {
+    "core": {
+      "source": "config",
+      "target": ".",
+      "include": [
+        "plugins/spec-gate.ts",
+        "bin/*",
+        "templates/**",
+        "command/**",
+        "tools/gov/**"
+      ],
+      "exclude": [
+        "bin/tests/**",
+        "**/__pycache__/**",
+        "**/*.pyc",
+        "**/.pytest_cache/**"
+      ]
+    },
+    "skills": {
+      "source": "config/skills",
+      "target": "skills",
+      "include": ["**"],
+      "exclude": ["**/__pycache__/**", "**/*.pyc"]
+    },
+    "agents": {
+      "source": "config/oh-my-opencode-slim",
+      "target": "oh-my-opencode-slim",
+      "include": ["*.md"],
+      "exclude": []
+    }
+  },
+  "executable": ["bin/*"],
+  "project_owned": [
+    "AGENTS.md",
+    "ARCH.md",
+    "PROJECT.md",
+    "README.md",
+    "VERSION",
+    ".slim/spec/**",
+    "verify/**",
+    "docs/**",
+    "documentation/**",
+    "data/**",
+    ".agent/**",
+    ".slim/drafts/**",
+    "opencode.json",
+    "oh-my-opencode-slim.json",
+    "cli.json",
+    "tui.json",
+    "dcp.jsonc"
+  ]
+}

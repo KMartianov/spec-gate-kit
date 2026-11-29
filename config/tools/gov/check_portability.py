@@ -51,20 +51,21 @@ Modes
     Model names, prompts and MCP lists are deliberately not checked.
 
 ``install``
-    Runs ``bash install.sh --target <mktemp -d>`` (cwd = kit root) and
-    requires rc=0 plus: ``config/`` (directory), ``README.md``, ``VERSION``
-    (byte-identical to the kit's), ``.slim/spec/`` (directory).  Additional
-    invariant (deliberately stricter than the letter of contract §3.2, an
-    orchestrator decision): ``.slim/spec/`` must be **empty** -- the kit's
-    contracts and approvals must never leak into the receiving project,
-    otherwise the installer would silently impose the author's write
-    mandates on it.  The temporary target is always removed.
+    Runs ``bash install.sh --target <mktemp -d> --apply`` (cwd = kit root) and
+    requires rc=0 plus the managed core (``plugins/``, ``bin/``, ``tools/gov/``,
+    ``command/``, ``templates/``) and ``.spec-gate-kit/manifest.json``.
+    The installed manifest is parsed and a couple of SHA-256 entries are
+    cross-checked against the actual bytes; ``bin/spec-status`` must be
+    executable.  The installer must not create ``.slim/`` or leak the kit's
+    contracts/approvals into the receiving project.  The temporary target is
+    always removed.
 
 Only the Python standard library is used.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -117,7 +118,6 @@ HUMAN_ONLY_CLIS = ("spec-approve", "spec-revoke", "gate-off", "gate-on")
 # --- install mode -----------------------------------------------------------
 
 INSTALL_SH = REPO_ROOT / "install.sh"
-VERSION_FILE = REPO_ROOT / "VERSION"
 
 # --- evidence scan (contract portable-evidence-paths-p0 §3.1) ---------------
 
@@ -126,10 +126,24 @@ VERIFY_DIR = REPO_ROOT / "verify"
 #: The vendored governance helpers live next to this kit's CLIs.
 SPEC_SCOPE_BIN = CONFIG_DIR / "bin"
 
-#: Entries that must exist in a fresh ``install.sh --target DIR`` installation.
-INSTALL_EXPECTED = ("config", "README.md", "VERSION", ".slim/spec")
+#: Entries that must exist in a fresh ``install.sh --target DIR --apply`` installation.
+INSTALL_EXPECTED = (
+    "plugins",
+    "bin",
+    "tools/gov",
+    "command",
+    "templates",
+    ".spec-gate-kit",
+    "plugins/spec-gate.ts",
+    "bin/spec-status",
+    "bin/spec_scope.py",
+    "tools/gov/kit.py",
+    "command/spec-approve.md",
+    "templates/spec-template.md",
+    ".spec-gate-kit/manifest.json",
+)
 #: Which of them must be directories (the rest must be files).
-INSTALL_DIRS = ("config", ".slim/spec")
+INSTALL_DIRS = ("plugins", "bin", "tools/gov", "command", "templates", ".spec-gate-kit")
 
 # --- exit codes (normative, contract §3.2) ---------------------------------
 
@@ -600,10 +614,10 @@ def _tail(text: str, limit: int = 1500) -> str:
 
 
 def _run_installer(target: Path) -> tuple[int | None, str]:
-    """Run ``bash install.sh --target target``; rc=None on an OSError."""
+    """Run ``bash install.sh --target target --apply``; rc=None on an OSError."""
     try:
         proc = subprocess.run(
-            ["bash", str(INSTALL_SH), "--target", str(target)],
+            ["bash", str(INSTALL_SH), "--target", str(target), "--apply"],
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
@@ -651,23 +665,46 @@ def mode_install() -> int:
             elif not entry.is_file():
                 problems.append(f"missing file {rel}")
 
-        installed_version = target / "VERSION"
-        if installed_version.is_file():
-            if not VERSION_FILE.is_file():
-                problems.append("the kit's VERSION is missing; cannot compare bytes")
-            elif installed_version.read_bytes() != VERSION_FILE.read_bytes():
-                problems.append("VERSION is not byte-identical to the kit's VERSION")
+        if (target / ".slim").exists():
+            problems.append(
+                ".slim/ was created; the installer must not leak the kit's "
+                "contracts/approvals into the receiving project"
+            )
 
-        spec_dir = target / ".slim" / "spec"
-        if spec_dir.is_dir():
-            entries = sorted(path.name for path in spec_dir.iterdir())
-            if entries:
-                shown = ", ".join(entries[:10])
-                problems.append(
-                    f".slim/spec/ is not empty ({len(entries)} entry(ies): {shown}); "
-                    f"the installer must not leak the kit's contracts/approvals into "
-                    f"the receiving project"
-                )
+        bin_status = target / "bin" / "spec-status"
+        if bin_status.is_file() and not (bin_status.stat().st_mode & 0o111):
+            problems.append("bin/spec-status is not executable")
+
+        manifest_path = target / ".spec-gate-kit" / "manifest.json"
+        if manifest_path.is_file():
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                problems.append(f"installed manifest is not valid JSON: {exc}")
+            else:
+                if not isinstance(manifest, dict):
+                    problems.append("installed manifest is not a JSON object")
+                else:
+                    if manifest.get("schema_version") != 1:
+                        problems.append("installed manifest schema_version is not 1")
+                    if manifest.get("kind") != "installed":
+                        problems.append("installed manifest kind is not 'installed'")
+                    files = manifest.get("files")
+                    if not isinstance(files, dict):
+                        problems.append("installed manifest has no files map")
+                    else:
+                        for rel in ("plugins/spec-gate.ts", "bin/spec-status"):
+                            entry = files.get(rel)
+                            if not isinstance(entry, dict):
+                                problems.append(f"installed manifest has no entry for {rel}")
+                                continue
+                            actual = hashlib.sha256(
+                                (target / rel).read_bytes()
+                            ).hexdigest()
+                            if entry.get("sha256") != actual:
+                                problems.append(
+                                    f"installed manifest hash mismatch for {rel}"
+                                )
     finally:
         shutil.rmtree(target, ignore_errors=True)
 

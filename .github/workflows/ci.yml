@@ -30,11 +30,11 @@ jobs:
       - name: Gate plugin tests (node --test)
         run: node --test config/plugins/__tests__/spec-gate.test.ts
 
+      - name: Kit manifest is in sync with the tree
+        run: python3 config/tools/gov/kit.py build --check
+
       - name: Contract lint (all active specs)
-        run: |
-          python3 config/bin/docs-lint --spec audit-chain-p0
-          python3 config/bin/docs-lint --spec p0-portability-sprint
-          python3 config/bin/docs-lint --spec portable-evidence-paths-p0
+        run: python3 config/bin/docs-lint
 
       - name: Portability — shipped config snapshot
         run: python3 config/tools/gov/check_portability.py config
@@ -42,5 +42,12 @@ jobs:
       - name: Portability — paths (no author-home literal; blocking)
         run: python3 config/tools/gov/check_portability.py paths
 
-      - name: Installer smoke (install into a temp target)
-        run: bash install.sh --target "$RUNNER_TEMP/kit-target"
+      - name: Installer smoke (plan, apply, verify)
+        run: |
+          set +e
+          bash install.sh --target "$RUNNER_TEMP/kit-target"
+          plan_rc=$?
+          set -e
+          test "$plan_rc" -eq 1
+          bash install.sh --target "$RUNNER_TEMP/kit-target" --apply
+          bash install.sh --target "$RUNNER_TEMP/kit-target" --verify

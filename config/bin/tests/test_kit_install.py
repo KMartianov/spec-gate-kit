@@ -1,0 +1,734 @@
+"""Integration tests for ``kit.py`` (contract ``managed-supply-p0``, §4).
+
+The CLI is driven as a subprocess against throwaway kit checkouts and targets
+under ``tmp_path`` (the pattern of ``test_spec_approve.py``).  Nothing outside
+``tmp_path`` is written: no real HOME, no approvals, no network.
+
+Invariants covered (numbered as in the contract):
+
+1. build is deterministic and ``--check`` catches divergence;
+2. empty target -> add -> apply -> verify clean -> repeated apply clean;
+3. local edit -> conflict-local, apply refuses;
+4. upgrade replaces an unmodified installed file;
+5. ``--keep-local`` records a local override and later updates ignore it;
+6. ``--replace`` + ``--backup`` replace and keep a ``.bak``;
+7. a missing managed file is restored;
+8. file/dir/symlink mismatch is blocked;
+9. ``../``, absolute paths and a symlink ancestor are blocked;
+10. broken/unknown manifest is refused; ``adopt`` is explicit;
+11. no manifest + existing files -> adopt/conflict-unmanaged, nothing overwritten;
+12. remove-candidate is kept by default, ``--prune`` moves it to trash, modified is never deleted;
+13. mode-drift (755 -> 644) is fixed;
+14. an injected ``os.replace`` failure leaves no new manifest and reports partial;
+15. a project-owned path in the source supply is blocked;
+16. an unselected pack is not installed.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+CONFIG = Path(__file__).resolve().parents[2]  # config/
+KIT_CLI = CONFIG / "tools" / "gov" / "kit.py"
+sys.path.insert(0, str(CONFIG / "tools" / "gov"))
+sys.dont_write_bytecode = True
+
+import kit_manifest as km  # noqa: E402
+
+ENV = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+
+KIT_JSON = {
+    "schema_version": 1,
+    "packs": {
+        "core": {
+            "source": "config",
+            "target": ".",
+            "include": ["bin/*", "plugins/*", "tools/gov/**", "templates/**"],
+            "exclude": [
+                "bin/tests/**",
+                "**/__pycache__/**",
+                "**/*.pyc",
+                "**/.pytest_cache/**",
+            ],
+        },
+        "skills": {
+            "source": "config/skills",
+            "target": "skills",
+            "include": ["**"],
+            "exclude": ["**/__pycache__/**", "**/*.pyc"],
+        },
+        "agents": {
+            "source": "config/agents",
+            "target": "agents",
+            "include": ["*.md"],
+            "exclude": [],
+        },
+    },
+    "executable": ["bin/*"],
+    "project_owned": [
+        "AGENTS.md",
+        "README.md",
+        "VERSION",
+        "docs/**",
+        ".slim/spec/**",
+        "verify/**",
+    ],
+}
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+
+def make_kit(base: Path) -> Path:
+    """A tiny kit checkout: three packs, a cache file and a symlink."""
+    kit = base / "kit"
+    (kit / "config" / "bin" / "tests").mkdir(parents=True)
+    (kit / "config" / "bin" / "__pycache__").mkdir(parents=True)
+    (kit / "config" / "plugins").mkdir(parents=True)
+    (kit / "config" / "tools" / "gov" / "__pycache__").mkdir(parents=True)
+    (kit / "config" / "skills" / "alpha").mkdir(parents=True)
+    (kit / "config" / "agents").mkdir(parents=True)
+    (kit / "config" / "templates").mkdir(parents=True)
+
+    (kit / "VERSION").write_text("9.9.9\n", encoding="utf-8")
+    (kit / "config" / "bin" / "cli").write_text("#!/bin/sh\necho cli\n", encoding="utf-8")
+    (kit / "config" / "bin" / "tool").write_text("tool\n", encoding="utf-8")
+    (kit / "config" / "bin" / "tests" / "test_cli.py").write_text("test\n", encoding="utf-8")
+    (kit / "config" / "bin" / "__pycache__" / "cli.pyc").write_bytes(b"cache")
+    (kit / "config" / "plugins" / "gate.ts").write_text("export const gate = 1;\n", encoding="utf-8")
+    (kit / "config" / "tools" / "gov" / "helper.py").write_text("HELPER = 1\n", encoding="utf-8")
+    (kit / "config" / "tools" / "gov" / "__pycache__" / "helper.pyc").write_bytes(b"cache")
+    (kit / "config" / "skills" / "alpha" / "SKILL.md").write_text("alpha\n", encoding="utf-8")
+    (kit / "config" / "agents" / "agent.md").write_text("agent\n", encoding="utf-8")
+    (kit / "config" / "agents" / "notes.txt").write_text("not included\n", encoding="utf-8")
+    (kit / "config" / "templates" / "spec.md").write_text("template\n", encoding="utf-8")
+    os.symlink("cli", kit / "config" / "bin" / "link")
+    os.chmod(kit / "config" / "bin" / "cli", 0o644)
+    os.chmod(kit / "config" / "bin" / "tool", 0o644)
+    (kit / "kit.json").write_text(json.dumps(KIT_JSON, indent=2) + "\n", encoding="utf-8")
+    return kit
+
+
+def run_kit(*args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(KIT_CLI), *args],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        env=ENV,
+    )
+
+
+def build(kit: Path) -> Path:
+    result = run_kit("build", "--root", str(kit), cwd=kit)
+    assert result.returncode == 0, result.stderr
+    return kit / "MANIFEST.json"
+
+
+def plan(kit: Path, target: Path, *extra: str) -> subprocess.CompletedProcess[str]:
+    return run_kit(
+        "plan", "--target", str(target), "--source-root", str(kit), *extra, cwd=kit
+    )
+
+
+def apply(kit: Path, target: Path, *extra: str) -> subprocess.CompletedProcess[str]:
+    return run_kit(
+        "apply", "--target", str(target), "--source-root", str(kit), *extra, cwd=kit
+    )
+
+
+def adopt(kit: Path, target: Path, *extra: str) -> subprocess.CompletedProcess[str]:
+    return run_kit(
+        "adopt", "--target", str(target), "--source-root", str(kit), *extra, cwd=kit
+    )
+
+
+def verify(target: Path, *extra: str) -> subprocess.CompletedProcess[str]:
+    return run_kit("verify", "--target", str(target), *extra, cwd=target.parent)
+
+
+def manifest(target: Path) -> dict:
+    return json.loads((target / km.INSTALLED_MANIFEST_REL).read_text(encoding="utf-8"))
+
+
+def mode_of(path: Path) -> int:
+    return stat.S_IMODE(os.lstat(path).st_mode)
+
+
+def installed_copy(kit: Path, base: Path) -> tuple[Path, Path]:
+    """Apply ``core`` once; return (target, kit)."""
+    target = base / "target"
+    result = apply(kit, target, "--select", "core")
+    assert result.returncode == 0, result.stdout + result.stderr
+    return target, kit
+
+
+# ---------------------------------------------------------------------------
+# 1. build determinism and --check
+# ---------------------------------------------------------------------------
+
+
+def test_build_is_deterministic_and_check_catches_drift(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    first = (kit / "MANIFEST.json").read_bytes()
+
+    build(kit)
+    assert (kit / "MANIFEST.json").read_bytes() == first
+
+    check = run_kit("build", "--check", "--root", str(kit), cwd=kit)
+    assert check.returncode == 0, check.stdout
+
+    (kit / "config" / "bin" / "tool").write_text("tool v2\n", encoding="utf-8")
+    check = run_kit("build", "--check", "--root", str(kit), cwd=kit)
+    assert check.returncode == 1
+    assert "bin/tool" in check.stdout
+    build(kit)
+    assert run_kit("build", "--check", "--root", str(kit), cwd=kit).returncode == 0
+
+
+# ---------------------------------------------------------------------------
+# 2. empty target: add -> apply -> verify -> repeated apply is clean
+# ---------------------------------------------------------------------------
+
+
+def test_empty_target_is_added_and_verify_is_clean(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target = tmp_path / "target"  # does not exist yet
+
+    planned = plan(kit, target)
+    assert planned.returncode == 1
+    assert "add" in planned.stdout
+    assert "bin/cli" in planned.stdout
+    assert not target.exists()  # plan never writes
+
+    applied = apply(kit, target)
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert (target / "bin" / "cli").is_file()
+    assert mode_of(target / "bin" / "cli") == 0o755  # forced by `executable`
+    assert (target / "plugins" / "gate.ts").read_text(encoding="utf-8") == (
+        "export const gate = 1;\n"
+    )
+    assert (target / "bin" / "link").is_symlink()
+    assert os.readlink(target / "bin" / "link") == "cli"
+    assert not (target / "skills").exists()  # default selection is core only
+
+    verified = verify(target)
+    assert verified.returncode == 0, verified.stdout
+
+    clean = plan(kit, target)
+    assert clean.returncode == 0, clean.stdout
+    again = apply(kit, target)
+    assert again.returncode == 0
+    assert "already clean" in again.stdout
+    assert manifest(target)["selection"] == ["core"]
+
+
+# ---------------------------------------------------------------------------
+# 3 + 6. local edit conflict; --replace + --backup
+# ---------------------------------------------------------------------------
+
+
+def test_local_edit_is_a_conflict_and_replace_backs_up(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target, _ = installed_copy(kit, tmp_path)
+
+    local = "#!/bin/sh\necho LOCAL\n"
+    (target / "bin" / "cli").write_text(local, encoding="utf-8")
+
+    planned = plan(kit, target)
+    assert planned.returncode == 2
+    assert "conflict-local" in planned.stdout
+
+    refused = apply(kit, target)
+    assert refused.returncode == 2
+    assert (target / "bin" / "cli").read_text(encoding="utf-8") == local
+
+    # --replace must name an actual conflict; a typo is a hard error.
+    typo = apply(kit, target, "--replace", "plugins/gate.ts")
+    assert typo.returncode == 2
+    assert "not in conflict" in typo.stderr
+
+    replaced = apply(kit, target, "--replace", "bin/cli", "--backup")
+    assert replaced.returncode == 0, replaced.stdout + replaced.stderr
+    assert (target / "bin" / "cli").read_text(encoding="utf-8") == (
+        (kit / "config" / "bin" / "cli").read_text(encoding="utf-8")
+    )
+    assert (target / "bin" / "cli.bak").read_text(encoding="utf-8") == local
+    assert verify(target).returncode == 0
+
+
+# ---------------------------------------------------------------------------
+# 4. upgrade
+# ---------------------------------------------------------------------------
+
+
+def test_upgrade_replaces_an_unmodified_installed_file(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target, _ = installed_copy(kit, tmp_path)
+
+    (kit / "config" / "bin" / "tool").write_text("tool v2\n", encoding="utf-8")
+    build(kit)
+
+    planned = plan(kit, target)
+    assert planned.returncode == 1
+    assert "upgrade" in planned.stdout
+
+    applied = apply(kit, target)
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert (target / "bin" / "tool").read_text(encoding="utf-8") == "tool v2\n"
+    assert verify(target).returncode == 0
+
+
+# ---------------------------------------------------------------------------
+# 5. --keep-local
+# ---------------------------------------------------------------------------
+
+
+def test_keep_local_records_override_and_survives_updates(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target, _ = installed_copy(kit, tmp_path)
+
+    local = "#!/bin/sh\necho MINE\n"
+    (target / "bin" / "cli").write_text(local, encoding="utf-8")
+    assert plan(kit, target).returncode == 2
+
+    kept = apply(kit, target, "--keep-local", "bin/cli")
+    assert kept.returncode == 0, kept.stdout + kept.stderr
+    assert (target / "bin" / "cli").read_text(encoding="utf-8") == local
+
+    installed = manifest(target)
+    assert installed["local_overrides"] == ["bin/cli"]
+    assert "bin/cli" not in installed["files"]
+
+    (kit / "config" / "bin" / "cli").write_text("#!/bin/sh\necho v2\n", encoding="utf-8")
+    build(kit)
+
+    planned = plan(kit, target)
+    assert planned.returncode == 0, planned.stdout
+    assert "local-override" in planned.stdout
+
+    applied = apply(kit, target)
+    assert applied.returncode == 0
+    assert (target / "bin" / "cli").read_text(encoding="utf-8") == local
+    assert manifest(target)["local_overrides"] == ["bin/cli"]
+
+
+# ---------------------------------------------------------------------------
+# 7. restore
+# ---------------------------------------------------------------------------
+
+
+def test_missing_managed_file_is_restored(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target, _ = installed_copy(kit, tmp_path)
+
+    (target / "bin" / "tool").unlink()
+    planned = plan(kit, target)
+    assert planned.returncode == 1
+    assert "restore" in planned.stdout
+
+    applied = apply(kit, target)
+    assert applied.returncode == 0
+    assert (target / "bin" / "tool").read_text(encoding="utf-8") == "tool\n"
+    assert verify(target).returncode == 0
+
+
+# ---------------------------------------------------------------------------
+# 8. file/dir/symlink mismatch
+# ---------------------------------------------------------------------------
+
+
+def test_type_mismatch_is_blocked(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target, _ = installed_copy(kit, tmp_path)
+
+    (target / "bin" / "tool").unlink()
+    (target / "bin" / "tool").mkdir()
+    planned = plan(kit, target)
+    assert planned.returncode == 2
+    assert "type-mismatch" in planned.stdout
+    assert apply(kit, target).returncode == 2
+    assert (target / "bin" / "tool").is_dir()
+
+    (target / "bin" / "tool").rmdir()
+    (target / "bin" / "cli").unlink()
+    os.symlink("tool", target / "bin" / "cli")
+    planned = plan(kit, target)
+    assert planned.returncode == 2
+    assert "type-mismatch" in planned.stdout
+    assert apply(kit, target).returncode == 2
+
+
+# ---------------------------------------------------------------------------
+# 9. unsafe paths / symlink ancestor / broken manifest path
+# ---------------------------------------------------------------------------
+
+
+def test_symlink_ancestor_and_absolute_manifest_path_are_blocked(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target, _ = installed_copy(kit, tmp_path)
+
+    (target / "realbin").mkdir()
+    for name in os.listdir(target / "bin"):
+        os.rename(target / "bin" / name, target / "realbin" / name)
+    (target / "bin").rmdir()
+    os.symlink("realbin", target / "bin")
+
+    planned = plan(kit, target)
+    assert planned.returncode == 2
+    assert "symlink ancestor" in planned.stdout
+    assert apply(kit, target).returncode == 2
+
+    # A hand-edited manifest with an absolute path must be refused outright.
+    corrupt = json.loads((target / km.INSTALLED_MANIFEST_REL).read_text(encoding="utf-8"))
+    corrupt["files"]["/etc/passwd"] = {
+        "sha256": "0" * 64,
+        "type": "file",
+        "mode": "0644",
+        "pack": "core",
+        "source": "config/bin/tool",
+    }
+    (target / km.INSTALLED_MANIFEST_REL).write_text(
+        json.dumps(corrupt), encoding="utf-8"
+    )
+    refused = plan(kit, target)
+    assert refused.returncode == 2
+    assert "unsafe target path" in refused.stderr
+
+
+# ---------------------------------------------------------------------------
+# 10. broken manifest / explicit adopt
+# ---------------------------------------------------------------------------
+
+
+def test_broken_manifest_is_refused_until_adopt(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target, _ = installed_copy(kit, tmp_path)
+
+    (target / km.INSTALLED_MANIFEST_REL).write_text(
+        '{"schema_version": 99, "kind": "installed"}', encoding="utf-8"
+    )
+    refused = plan(kit, target)
+    assert refused.returncode == 2
+    assert "schema_version" in refused.stderr
+    assert verify(target).returncode == 2
+
+    migrated = adopt(kit, target)
+    assert migrated.returncode == 0, migrated.stdout + migrated.stderr
+    assert "warning" in migrated.stderr  # the unusable baseline was reported
+    assert manifest(target)["schema_version"] == 1
+    assert verify(target).returncode == 0
+
+
+# ---------------------------------------------------------------------------
+# 11. adopt without a manifest: nothing is overwritten silently
+# ---------------------------------------------------------------------------
+
+
+def test_adopt_existing_copy_without_manifest(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    original, _ = installed_copy(kit, tmp_path)
+
+    copy = tmp_path / "copy"
+    shutil.copytree(original, copy, symlinks=True)
+    shutil.rmtree(copy / km.STATE_DIR)
+    for entry in (copy / "bin").iterdir():
+        if entry.is_file() and not entry.is_symlink():
+            os.chmod(entry, 0o644)
+
+    planned = plan(kit, copy)
+    assert planned.returncode == 2
+    assert "conflict-unmanaged" in planned.stdout
+    assert apply(kit, copy).returncode == 2
+    assert (copy / "bin" / "tool").read_text(encoding="utf-8") == "tool\n"
+
+    local = "#!/bin/sh\necho ADOPTED-LOCAL\n"
+    (copy / "bin" / "cli").write_text(local, encoding="utf-8")
+    adopted = adopt(kit, copy, "--keep-local", "bin/cli")
+    assert adopted.returncode == 0, adopted.stdout + adopted.stderr
+    assert (copy / "bin" / "cli").read_text(encoding="utf-8") == local  # untouched
+    assert mode_of(copy / "bin" / "tool") == 0o755  # identical bytes: mode fixed
+    installed = manifest(copy)
+    assert installed["local_overrides"] == ["bin/cli"]
+    assert "bin/cli" not in installed["files"]
+
+    # A later local divergence is a normal conflict; --replace resolves it.
+    (copy / "bin" / "tool").write_text("local tool\n", encoding="utf-8")
+    assert adopt(kit, copy, "--keep-local", "bin/cli").returncode == 2
+    assert (copy / "bin" / "tool").read_text(encoding="utf-8") == "local tool\n"
+    replaced = adopt(kit, copy, "--keep-local", "bin/cli", "--replace", "bin/tool")
+    assert replaced.returncode == 0, replaced.stdout + replaced.stderr
+    assert (copy / "bin" / "tool").read_text(encoding="utf-8") == "tool\n"
+    assert verify(copy).returncode == 0
+
+
+# ---------------------------------------------------------------------------
+# 12. remove-candidate: keep by default, --prune moves to trash, never delete modified
+# ---------------------------------------------------------------------------
+
+
+def test_remove_candidate_is_kept_by_default_and_pruned_to_trash(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target, _ = installed_copy(kit, tmp_path)
+
+    (kit / "config" / "bin" / "tool").unlink()
+    build(kit)
+
+    planned = plan(kit, target)
+    assert planned.returncode == 0
+    assert "remove-candidate" in planned.stdout
+    assert (target / "bin" / "tool").is_file()
+    # A kept remove-candidate is still managed, not an `extra` for --strict.
+    assert plan(kit, target, "--strict").returncode == 0
+
+    # Default "keep": the file and its managed record both stay, so a later
+    # --prune can still act; apply alone writes nothing.
+    kept = apply(kit, target)
+    assert kept.returncode == 0
+    assert "bin/tool" in manifest(target)["files"]
+    assert (target / "bin" / "tool").is_file()
+
+    pruned = apply(kit, target, "--prune")
+    assert pruned.returncode == 0, pruned.stdout + pruned.stderr
+    assert not (target / "bin" / "tool").exists()
+    trash = sorted((target / km.STATE_DIR / "trash").rglob("bin/tool"))
+    assert trash, "the pruned file must be moved to trash, not deleted"
+    assert trash[0].read_text(encoding="utf-8") == "tool\n"
+    assert verify(target).returncode == 0
+
+
+def test_remove_modified_is_blocked(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target, _ = installed_copy(kit, tmp_path)
+
+    (target / "bin" / "tool").write_text("local change\n", encoding="utf-8")
+    (kit / "config" / "bin" / "tool").unlink()
+    build(kit)
+
+    planned = plan(kit, target)
+    assert planned.returncode == 2
+    assert "remove-modified" in planned.stdout
+    assert apply(kit, target, "--prune").returncode == 2
+    assert (target / "bin" / "tool").read_text(encoding="utf-8") == "local change\n"
+
+
+# ---------------------------------------------------------------------------
+# 13. mode-drift
+# ---------------------------------------------------------------------------
+
+
+def test_mode_drift_is_fixed(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target, _ = installed_copy(kit, tmp_path)
+
+    os.chmod(target / "bin" / "tool", 0o644)
+    planned = plan(kit, target)
+    assert planned.returncode == 1
+    assert "mode-drift" in planned.stdout
+
+    applied = apply(kit, target)
+    assert applied.returncode == 0
+    assert mode_of(target / "bin" / "tool") == 0o755
+    assert verify(target).returncode == 0
+
+
+# ---------------------------------------------------------------------------
+# 14. injected os.replace failure: partial report, no new manifest
+# ---------------------------------------------------------------------------
+
+
+def test_apply_failure_writes_no_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kit = make_kit(tmp_path)
+    source = km.build_source_manifest(kit)
+    target = tmp_path / "injtarget"
+    classified = km.build_plan(
+        source,
+        None,
+        target,
+        selection=["core"],
+        known_packs={"core", "skills", "agents"},
+        project_owned=KIT_JSON["project_owned"],
+    )
+
+    real_replace = km.os.replace
+    calls = {"count": 0}
+
+    def flaky_replace(src, dst, *args, **kwargs):  # type: ignore[no-untyped-def]
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise OSError("injected os.replace failure")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(km.os, "replace", flaky_replace)
+    result = km.apply_plan(classified, kit)
+    monkeypatch.undo()
+
+    assert result.exit_code == 3
+    assert result.manifest_written is False
+    assert not (target / km.INSTALLED_MANIFEST_REL).exists()
+    assert len(result.written) == 1  # the first write completed, then the abort
+    assert result.failures
+    assert not [
+        path for path in target.rglob("*") if ".kit-tmp-" in path.name
+    ], "temporary files must be cleaned up after a failed replace"
+
+
+# ---------------------------------------------------------------------------
+# 15. project-owned path in the managed plan
+# ---------------------------------------------------------------------------
+
+
+def test_project_owned_path_in_manifest_is_blocked(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target, _ = installed_copy(kit, tmp_path)
+
+    source = json.loads((kit / "MANIFEST.json").read_text(encoding="utf-8"))
+    source["files"]["AGENTS.md"] = dict(source["files"]["bin/tool"])
+    source["files"]["AGENTS.md"]["source"] = "config/bin/tool"
+    bad_manifest = tmp_path / "bad-manifest.json"
+    bad_manifest.write_text(json.dumps(source), encoding="utf-8")
+
+    planned = run_kit(
+        "plan",
+        "--target",
+        str(target),
+        "--source-root",
+        str(kit),
+        "--manifest",
+        str(bad_manifest),
+        cwd=kit,
+    )
+    assert planned.returncode == 2
+    assert "project-owned" in planned.stdout
+
+
+# ---------------------------------------------------------------------------
+# extra: informational unless --strict
+# ---------------------------------------------------------------------------
+
+
+def test_extra_is_informational_unless_strict(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target, _ = installed_copy(kit, tmp_path)
+
+    rogue = target / "bin" / "rogue"
+    rogue.write_text("rogue\n", encoding="utf-8")
+
+    relaxed = plan(kit, target)
+    assert relaxed.returncode == 0, relaxed.stdout
+    assert "extra" in relaxed.stdout
+    assert rogue.is_file()
+
+    strict = plan(kit, target, "--strict")
+    assert strict.returncode == 2
+    assert "extra" in strict.stdout
+    assert apply(kit, target, "--strict").returncode == 2
+    assert rogue.is_file()
+
+
+# ---------------------------------------------------------------------------
+# 16. selection
+# ---------------------------------------------------------------------------
+
+
+def test_selection_controls_which_packs_install(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target = tmp_path / "target"
+
+    core_only = apply(kit, target, "--select", "core")
+    assert core_only.returncode == 0, core_only.stdout + core_only.stderr
+    assert not (target / "skills").exists()
+    assert not (target / "agents").exists()
+    assert manifest(target)["selection"] == ["core"]
+
+    unknown = apply(kit, target, "--select", "nope")
+    assert unknown.returncode == 2
+    assert "unknown pack" in unknown.stderr
+
+    with_skills = apply(kit, target, "--select", "core,skills")
+    assert with_skills.returncode == 0, with_skills.stdout + with_skills.stderr
+    assert (target / "skills" / "alpha" / "SKILL.md").is_file()
+    assert not (target / "agents").exists()
+    assert manifest(target)["selection"] == ["core", "skills"]
+
+    # Narrowing the selection later must not uninstall or forget the skills pack.
+    assert plan(kit, target, "--select", "core").returncode == 0
+    assert manifest(target)["selection"] == ["core", "skills"]
+
+
+# ---------------------------------------------------------------------------
+# CLI surface: --json, --help, target == source
+# ---------------------------------------------------------------------------
+
+
+def test_plan_json_shape(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target = tmp_path / "target"
+
+    result = plan(kit, target, "--json")
+    assert result.returncode == 1
+    payload = json.loads(result.stdout)
+    assert set(payload) == {"plan", "summary", "target", "manifest_kind"}
+    assert payload["manifest_kind"] == "installed"
+    assert payload["summary"]["selection"] == ["core"]
+    states = {item["state"] for item in payload["plan"]}
+    assert "add" in states
+    assert all(
+        set(item) == {"path", "state", "action", "pack", "reason", "blocked"}
+        for item in payload["plan"]
+    )
+
+
+def test_help_and_target_relation(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+
+    helped = run_kit("--help", cwd=kit)
+    assert helped.returncode == 0
+    assert "build" in helped.stdout and "plan" in helped.stdout
+
+    inside = run_kit(
+        "plan",
+        "--target",
+        str(kit / "inside"),
+        "--source-root",
+        str(kit),
+        cwd=kit,
+    )
+    assert inside.returncode == 2
+    assert "inside the kit source directory" in inside.stderr
+
+    same = run_kit(
+        "plan", "--target", str(kit), "--source-root", str(kit), cwd=kit
+    )
+    assert same.returncode == 2
+    assert "equals the kit source directory" in same.stderr

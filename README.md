@@ -24,17 +24,19 @@
 
 | Путь | Роль | Содержимое |
 |---|---|---|
-| `config/` | drop-in-зеркало каталога конфигурации OpenCode | CLI, плагин, тесты, снапшоты, шаблоны, доктрина (см. ниже) |
+| `config/` | source managed-поставки | CLI, плагин, тесты, снапшоты, шаблоны, доктрина; какие именно файлы ставятся — `kit.json` (см. ниже) |
+| `kit.json` | логические packs поставки | `core`, `skills`, `agents`; `project_owned`; `executable` |
+| `MANIFEST.json` | source-манифест | SHA-256/type/mode 56 файлов; детерминирован; проверяется `kit.py build --check` |
 | `docs/` | доктрина и заметки | ADR `0000…0004`, Diátaxis-квадранты (`tutorials/`, `how-to/`, `reference/`, `explanation/`), `guides/`, `notes/`, `SPEC-OpenCode-Hardening.md` — **human-owned (GOV-2)** |
 | `research/` | исследовательские материалы + симуляция `research/sim/` | `M1…M4`, `S1…S6`, `SYNTHESIS.md`, `sim/` (скрипты + результаты) |
-| `.slim/spec/` | контракты самого кита, `notes/`, `archive/` | активные: `audit-chain-p0`, `p0-portability-sprint`, `portable-evidence-paths-p0`; архив: `preflight-0`, `evidence-atomic-p0`, `gate-parity-p0` (состояния — `config/bin/spec-status`) |
-| `verify/` | DoD-evidence прогонов (`<id>.json`, schema v2) | 22 отслеживаемых файла — **доказательство, не мусор** |
+| `.slim/spec/` | контракты самого кита, `notes/`, `archive/` | активный: `managed-supply-p0`; индекс: `ROADMAP.md`; архив: `audit-chain-p0`, `p0-portability-sprint`, `portable-evidence-paths-p0`, `preflight-0`, `evidence-atomic-p0`, `gate-parity-p0` (состояния — `config/bin/spec-status`) |
+| `verify/` | DoD-evidence прогонов (`<id>.json`, schema v2) | **доказательство, не мусор**; число файлов не фиксируется |
 | `examples/` | сквозные примеры контрактов | `minimal/` (см. `examples/README.md`) |
-| `VERSION` | semver кита | `0.2.0` |
+| `VERSION` | semver кита | `0.3.0` |
 | `CHANGELOG.md` | история изменений | Keep a Changelog |
-| `install.sh` | идемпотентная установка `--target DIR` | см. §3 |
-| `.github/workflows/ci.yml` | CI: pytest + `node --test` + чекеры | см. §3 |
-| `.gitignore` | игнор кэшей (`__pycache__/`, `.pytest_cache/`, `.serena/`) | `verify/**` **не** игнорируется — см. §5 |
+| `install.sh` | managed-supply installer: plan / apply / verify / adopt | plan по умолчанию; см. §3 |
+| `.github/workflows/ci.yml` | CI: pytest + `node --test` + manifest + чекеры | см. §3 |
+| `.gitignore` | игнор кэшей (`__pycache__/`, `.pytest_cache/`, `.serena/`, `.spec-gate-kit/`) | `verify/**` **не** игнорируется — см. §5 |
 | `.serena/` | локальный кэш serena MCP | не трекается (gitignored) |
 
 ### `config/` — CLI, плагин, чекер
@@ -53,21 +55,25 @@
 | `config/bin/wave-run` | 522 | Волна по контрактам; `--dry-run` по умолчанию, `--execute` → делегирует `dod-run` |
 | `config/bin/gate-off`, `config/bin/gate-on` | 93 / 87 | Локальный escape hatch (`<root>/.slim/GATE-OFF`) — только человеку |
 | `config/bin/spec_scope.py` | 911 | Общий разбор `scope`-фенса и glob-матчинг (импортируется CLI) |
-| `config/tools/gov/check_portability.py` | 692 | Исполняемый чекер портируемости: `paths` / `config` / `install` (stdlib) |
+| `config/tools/gov/check_portability.py` | 746 | Исполняемый чекер портируемости: `paths` / `config` / `install` (stdlib) |
+| `config/tools/gov/kit.py` | 477 | CLI managed supply: `build/plan/apply/verify/adopt`, exit 0/1/2/3 |
+| `config/tools/gov/kit_manifest.py` | 1577 | Манифест, классификация, path safety, atomic apply, manifest last |
 | `config/tools/gov/scope_vectors.json` | 32 | Вектор-кейсы glob-семантики `scope` |
 
-**Тесты CLI** — `config/bin/tests/*.py` (13 файлов, 4311 строк):
+**Тесты CLI** — `config/bin/tests/*.py` (15 файлов, 5333 строк):
 `test_audit_verify.py`, `test_docs_lint.py`, `test_dod_run.py`,
-`test_gate_marker.py`, `test_portable_paths.py`, `test_scope_parity.py`,
-`test_spec_approve.py`, `test_spec_new.py`, `test_spec_preflight.py`,
-`test_spec_revoke.py`, `test_spec_status.py`, `test_wave_run.py`,
-`test_wave_run_real_dod.py`.
+`test_gate_marker.py`, `test_kit_install.py`, `test_kit_manifest.py`,
+`test_portable_paths.py`, `test_scope_parity.py`, `test_spec_approve.py`,
+`test_spec_new.py`, `test_spec_preflight.py`, `test_spec_revoke.py`,
+`test_spec_status.py`, `test_wave_run.py`, `test_wave_run_real_dod.py`.
 
 Остальное в `config/`:
-`templates/{spec-template,adr-template}.md`, `command/spec-approve.md` (слэш-команда
-TUI), `oh-my-opencode-slim/*_append.md` (10 ролей), `skills/{verification-planning,oh-my-opencode-slim}/SKILL.md`,
+`templates/{spec-template,adr-template,ARCH}.md`, `command/spec-approve.md`
+(слэш-команда TUI), `oh-my-opencode-slim/*_append.md` (10 ролей),
+`skills/{verification-planning,oh-my-opencode-slim}/SKILL.md`,
 `AGENTS.md` (доктрина), снапшоты `opencode.json`, `oh-my-opencode-slim.json`,
-`cli.json`, `tui.json`, `dcp.jsonc`.
+`cli.json`, `tui.json`, `dcp.jsonc`. Снапшоты и `ARCH.md` — **project-owned**
+примеры/шаблоны, установщик их не ставит и не перезаписывает.
 
 ---
 
@@ -110,33 +116,49 @@ TUI), `oh-my-opencode-slim/*_append.md` (10 ролей), `skills/{verification-p
 
 ## 3. Установка
 
-**Требования:** Python ≥ 3.11 (CLI — только stdlib), Node ≥ 22 (нативное
-исполнение TypeScript для тестов гейта).
+**Требования:** Python ≥ 3.11 (CLI — только stdlib). Node ≥ 22 нужен только
+для тестов гейта, не для установки.
+
+Установка — **managed supply** с манифестом. По умолчанию `install.sh` только
+показывает план и ничего не пишет.
 
 ```bash
 bash install.sh --help                                  # справка
-bash install.sh --target ~/.config/opencode             # drop-in; конфликты → *.bak
-bash install.sh --target /some/dir --force              # перезапись без бэкапа
+bash install.sh --target DIR                            # plan only (ничего не пишет)
+bash install.sh --target DIR --json                     # машиночитаемый план
+bash install.sh --target DIR --apply                    # записать чистый план
+bash install.sh --target DIR --verify                   # проверить дрейф
+bash install.sh --target DIR --adopt                    # явная миграция без манифеста
+bash install.sh --target DIR --apply --select core,skills
+bash install.sh --target DIR --apply --backup
 ```
 
-- Без `--target` скрипт **печатает план и завершается с ошибкой** — цель не угадывается.
-- Идемпотентен: идентичные файлы не трогаются; конфликтующие бэкапятся в `<file>.bak`
-  (или перезаписываются при `--force`).
-- Копирует `config/**`, `README.md`, `VERSION`; создаёт **пустой**
-  `<target>/.slim/spec/`. Контракты кита **не** переносятся: их мандаты не должны
-  утекать в чужой проект.
-- Смоук после установки: проверка наличия `config/`, `README.md`, `VERSION`,
-  `.slim/spec/` и валидности JSON-снапшотов.
+- **Managed** (ядро): `plugins/spec-gate.ts`, `bin/*`, `templates/**`,
+  `command/**`, `tools/gov/**`; при выборе — `skills/**` и
+  `oh-my-opencode-slim/*.md`.
+- **Project-owned** (никогда не пишутся и не удаляются): `AGENTS.md`, `ARCH.md`,
+  `PROJECT.md`, `.slim/spec/**`, `verify/**`, `docs/**`, `documentation/**`,
+  `data/**`, `.agent/**`, `.slim/drafts/**`, `opencode.json`,
+  `oh-my-opencode-slim.json`, `cli.json`, `tui.json`, `dcp.jsonc`.
+- Installed-манифест: `<target>/.spec-gate-kit/manifest.json`; source-манифест —
+  `MANIFEST.json` в корне кита.
+- Конфликт локальной правки **не затирается**: нужен `--replace PATH` или
+  `--keep-local PATH`. `--backup` сохраняет `<path>.bak`.
+- Манифест пишется **последним**; при сбое старый манифест остаётся, а
+  `--inspect` покажет частичное состояние.
+- `.slim/spec/`, `README.md` и `VERSION` в target больше не копируются: это не
+  managed core. Контракты кита не утекают в принимающий проект.
 
 После установки — **рестарт OpenCode** (плагины и MCP читаются на старте процесса):
 
 ```bash
-python3 -m pytest <target>/config/bin/tests -q
-node --test <target>/config/plugins/__tests__/spec-gate.test.ts
-python3 <target>/config/tools/gov/check_portability.py config
+bash install.sh --target <target> --verify
+python3 -m pytest config/bin/tests -q          # из кита; dev-тесты не ставятся
+node --test config/plugins/__tests__/spec-gate.test.ts
 ```
 
-CI (`.github/workflows/ci.yml`) на push/PR гоняет то же на Python 3.12 + Node 22.
+CI (`.github/workflows/ci.yml`) на push/PR гоняет pytest, node-тесты,
+`kit.py build --check`, `docs-lint`, portability и install-smoke.
 
 ---
 
@@ -172,17 +194,19 @@ CI (`.github/workflows/ci.yml`) на push/PR гоняет то же на Python 
 
 ## 5. Состояние и честность
 
-**Проверено.**
-- `python3 -m pytest config/bin/tests -q` — **186 passed** (последний прогон
-  изоляции тестов; пути CLI резолвятся от `__file__`, не от живой машины).
-- `node --test config/plugins/__tests__/spec-gate.test.ts` — **27/27**.
+**Проверено командами (числа в тексте не фиксируются — они гниют):**
+
+- `python3 -m pytest config/bin/tests -q` — изоляция тестов; пути CLI
+  резолвятся от `__file__`, не от живой машины.
+- `node --test config/plugins/__tests__/spec-gate.test.ts` — TS-паритет гейта.
+- `python3 config/tools/gov/kit.py build --check` — манифест совпадает с деревом.
 - `python3 config/tools/gov/check_portability.py config` — снапшот харденизирован:
   в `permission.external_directory` нет каталогов живой конфигурации OpenCode;
   `bash` всех агентов — объектные карты без human-only CLI.
-- `python3 config/tools/gov/check_portability.py paths` — **rc=0**: `0` нарушений,
-  `48` информационных `note:` (`34` `[doctrine]` + `4` `[code]` + `10`
-  `[evidence-inactive]`).
-- `python3 config/bin/docs-lint --spec p0-portability-sprint` — без ERROR.
+- `python3 config/tools/gov/check_portability.py paths` — `rc=0`: жёстких
+  нарушений нет; информационные `note:` про `~/.config/opencode` и архивные
+  evidence не влияют на код возврата.
+- `python3 config/bin/docs-lint` — без ERROR.
 
 **Почему `verify/**` трекается.** `.gitignore` существует и намеренно **не**
 игнорирует `verify/**`: это доказательство прогонов DoD (schema v2), а не мусор.
@@ -198,9 +222,9 @@ Feedback-правило источника: editing spec invalidates approval **
   `verify/<slug>/<id>.json` (P1, не реализован, отложено).
 - **P1.** HMAC-подпись одобрений, namespaced `verify/<slug>/<id>.json`,
   wave-дедуп, `oc-usage` — вне этого среза.
-- **Аудит-журнал** не tamper-evident (нет `prev_hash`-цепочки). См. полный аудит
-  (готовность/безопасность/надёжность/удобство, верифицирован `@oracle`):
-  `.slim/spec/notes/full-audit-2026-10-02.md`.
+- **Аудит-журнал** tamper-evident (`prev_hash`/`entry_hash`/`boot-canary`,
+  `audit-chain-p0`), но не tamper-proof: тот же uid может переписать файл
+  целиком. См. §6 и `.slim/spec/notes/full-audit-2026-10-02.md`.
 
 ---
 

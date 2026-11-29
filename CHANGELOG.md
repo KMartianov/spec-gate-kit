@@ -5,6 +5,27 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/);
 версионирование — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.3.0] — 2026-11-29
+
+### Added
+- Managed supply: `kit.json`, source/installed `MANIFEST.json`, и CLI
+  `build / plan / apply / verify / adopt` (`config/tools/gov/kit.py`,
+  `config/tools/gov/kit_manifest.py`).
+- `config/templates/ARCH.md` — project-owned policy template; установщик его не
+  создаёт и не перезаписывает.
+
+### Changed
+- `install.sh` по умолчанию **только показывает план**; запись — `--apply`.
+  Конфликты не затираются: `--replace PATH` / `--keep-local PATH`.
+- `check_portability.py install` проверяет новый managed-манифест, а не старый
+  `config/`-снимок.
+
+### Not in this release
+- Lifecycle (`spec-retire`, `--brief/--aging`), docs lifecycle и worktree lanes —
+  отдельные контракты после `managed-supply-p0`.
+- Физический перенос `config/` в `core/packs` отложен; текущая раскладка
+  описывается логическими packs в `kit.json`.
+
 ## [0.2.0] — 2026-10-03
 
 ### Added

@@ -6,6 +6,9 @@ __pycache__/
 # Serena MCP agent cache
 .serena/
 
+# Installed kit manifest / local supply state (per target)
+.spec-gate-kit/
+
 # ВНИМАНИЕ: каталог `verify/` НЕ игнорируется намеренно.
 # `verify/**` — это коммитируемое доказательство (proof) прогонов DoD, а не мусор.
 # Добавлять `verify/` в игнор запрещено.

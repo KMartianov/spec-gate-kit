@@ -1,145 +1,157 @@
 #!/usr/bin/env bash
 #
-# spec-gate-kit installer — portable drop-in of the spec-governance core.
+# spec-gate-kit installer — managed-supply frontend.
+#
+# Default is a READ-ONLY plan. Nothing is written unless --apply is given.
 #
 # Usage:
-#   bash install.sh --target DIR [--force]
+#   bash install.sh --target DIR [--inspect|--json]
+#   bash install.sh --target DIR --apply [--select core,skills] [--backup]
+#   bash install.sh --target DIR --verify
+#   bash install.sh --target DIR --adopt [--replace PATH|--keep-local PATH]
 #   bash install.sh --help
 #
-# Without --target the script only prints a plan and exits non-zero: it never
-# guesses a destination. See README.md ("Установка") for details.
+# Exit codes: 0 clean, 1 plan has changes (nothing written), 2 blocked/conflict,
+# 3 partial apply failure (manifest not written).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VERSION="$(cat "$ROOT/VERSION" 2>/dev/null || printf 'unknown')"
-
-TARGET=""
-FORCE=0
+KIT="$ROOT/config/tools/gov/kit.py"
 
 usage() {
   cat <<'EOF'
-spec-gate-kit installer
+spec-gate-kit installer (managed supply)
 
 Usage:
-  bash install.sh --target DIR [--force]
+  bash install.sh --target DIR [--inspect|--json]
+  bash install.sh --target DIR --apply [--select core,skills] [--backup]
+  bash install.sh --target DIR --verify
+  bash install.sh --target DIR --adopt [--replace PATH|--keep-local PATH]
   bash install.sh --help
 
-Copies the portable core into DIR:
-  config/        drop-in mirror of an OpenCode configuration directory
-  README.md      kit documentation
-  VERSION        kit version
-  .slim/spec/    created EMPTY (kit contracts are never copied)
+Actions:
+  (default) / --inspect   print the plan; never writes
+  --apply                 write a clean plan; conflicts require --replace or --keep-local
+  --verify                compare target with the installed manifest
+  --adopt                 explicit migration when no installed manifest exists
 
 Options:
-  --target DIR   destination directory (required; created if missing)
-  --force        overwrite conflicting files without keeping *.bak copies
-  -h, --help     show this help and exit
+  --target DIR            destination directory (required)
+  --select LIST           packs to manage, e.g. core,skills (default: core)
+  --replace PATH          overwrite one conflicting target path (repeatable)
+  --keep-local PATH       stop managing one path and record it as a local override
+  --backup                keep <path>.bak before replacing
+  --prune                 move removed managed files to .spec-gate-kit/trash/
+  --strict                report extra files under managed roots as errors
+  --json                  machine-readable plan/verify output
+  --manifest FILE         explicit source manifest (default: <kit>/MANIFEST.json)
+  --source-root DIR       explicit kit source root (default: this directory)
+  -h, --help              show this help
 
-Requirements checked before installing:
-  - Python >= 3.11   (CLI tools use the standard library only)
-  - Node   >= 22     (native TypeScript execution for the gate tests)
+Safety:
+  * project-owned files (AGENTS.md, ARCH.md, .slim/spec/**, verify/**, docs/**,
+    data/**, machine JSON) are never written or removed by this installer;
+  * a local edit is never overwritten automatically;
+  * the installed manifest is written last; a partial apply leaves the old one.
 
-Idempotent: files already identical are left untouched. Conflicting files are
-backed up to <file>.bak unless --force is given.
+Exit codes: 0 clean, 1 plan has changes (nothing written), 2 blocked/conflict,
+3 partial apply failure (manifest not written).
 EOF
+}
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  usage
+  exit 0
+fi
+
+if [ ! -f "$KIT" ]; then
+  echo "install.sh: error: missing $KIT" >&2
+  exit 2
+fi
+
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "install.sh: error: python3 not found (requires Python >= 3.11)" >&2
+  exit 2
+fi
+if ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info[:2] >= (3, 11) else 1)'; then
+  echo "install.sh: error: Python >= 3.11 required, found $(python3 -V 2>&1)" >&2
+  exit 2
+fi
+
+ACTION="plan"
+TARGET=""
+SOURCE_ROOT="$ROOT"
+MANIFEST=""
+MANIFEST_EXPLICIT=0
+EXTRA=()
+
+need_value() {
+  if [ "$#" -lt 2 ]; then
+    echo "install.sh: error: $1 requires a value" >&2
+    exit 2
+  fi
 }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --target)
-      [ "$#" -ge 2 ] || { echo "error: --target requires a directory argument" >&2; exit 2; }
-      TARGET="$2"; shift 2 ;;
+      need_value "$@"; TARGET="$2"; shift 2 ;;
     --target=*)
       TARGET="${1#*=}"; shift ;;
-    --force)
-      FORCE=1; shift ;;
-    -h|--help)
-      usage; exit 0 ;;
+    --apply)
+      ACTION="apply"; shift ;;
+    --inspect)
+      ACTION="plan"; shift ;;
+    --verify)
+      ACTION="verify"; shift ;;
+    --adopt)
+      ACTION="adopt"; shift ;;
+    --json)
+      EXTRA+=("--json"); shift ;;
+    --select)
+      need_value "$@"; EXTRA+=("--select" "$2"); shift 2 ;;
+    --select=*)
+      EXTRA+=("--select" "${1#*=}"); shift ;;
+    --replace)
+      need_value "$@"; EXTRA+=("--replace" "$2"); shift 2 ;;
+    --keep-local)
+      need_value "$@"; EXTRA+=("--keep-local" "$2"); shift 2 ;;
+    --backup|--prune|--strict|--from-source)
+      EXTRA+=("$1"); shift ;;
+    --manifest)
+      need_value "$@"; MANIFEST="$2"; MANIFEST_EXPLICIT=1; shift 2 ;;
+    --manifest=*)
+      MANIFEST="${1#*=}"; MANIFEST_EXPLICIT=1; shift ;;
+    --source-root)
+      need_value "$@"; SOURCE_ROOT="$2"; shift 2 ;;
+    --source-root=*)
+      SOURCE_ROOT="${1#*=}"; shift ;;
     *)
-      echo "error: unknown argument: $1" >&2; usage >&2; exit 2 ;;
+      echo "install.sh: error: unknown argument: $1" >&2
+      usage >&2
+      exit 2 ;;
   esac
 done
 
 if [ -z "$TARGET" ]; then
-  echo "spec-gate-kit ${VERSION} — plan (no --target given; nothing was written)"
-  echo "  source        : ${ROOT}"
-  echo "  would install : config/**, README.md, VERSION"
-  echo "  would create  : <target>/.slim/spec/ (empty; kit contracts are NOT copied)"
-  echo
-  echo "error: --target DIR is required; refusing to guess a destination" >&2
+  echo "install.sh: error: --target DIR is required" >&2
+  usage >&2
   exit 2
 fi
 
-if [ "$TARGET" = "$ROOT" ]; then
-  echo "error: --target equals the kit source directory (${ROOT}); choose another DIR" >&2
-  exit 2
+# `verify` defaults to the installed manifest inside the target. Only an
+# explicit --manifest overrides that; never feed it the source manifest.
+if [ "$MANIFEST_EXPLICIT" -eq 0 ] && [ "$ACTION" != "verify" ] \
+   && [ -z "$MANIFEST" ] && [ -f "$SOURCE_ROOT/MANIFEST.json" ]; then
+  MANIFEST="$SOURCE_ROOT/MANIFEST.json"
 fi
 
-check_env() {
-  command -v python3 >/dev/null 2>&1 || {
-    echo "error: python3 not found (spec-gate-kit needs Python >= 3.11)" >&2; exit 1; }
-  python3 -c 'import sys; raise SystemExit(0 if sys.version_info[:2] >= (3, 11) else 1)' || {
-    echo "error: Python >= 3.11 required, found $(python3 -V 2>&1)" >&2; exit 1; }
-  command -v node >/dev/null 2>&1 || {
-    echo "error: node not found (spec-gate-kit needs Node >= 22 for native .ts)" >&2; exit 1; }
-  node -e 'process.exit(process.versions.node.split(".").map(Number)[0] >= 22 ? 0 : 1)' || {
-    echo "error: Node >= 22 required, found $(node -v 2>&1)" >&2; exit 1; }
-}
+ARGS=("$ACTION" "--target" "$TARGET")
+if [ "$ACTION" != "verify" ]; then
+  ARGS+=("--source-root" "$SOURCE_ROOT")
+fi
+if [ -n "$MANIFEST" ]; then
+  ARGS+=("--manifest" "$MANIFEST")
+fi
 
-install_file() { # src dst
-  local src="$1" dst="$2"
-  mkdir -p "$(dirname "$dst")"
-  if [ -e "$dst" ]; then
-    if cmp -s "$src" "$dst"; then
-      printf '  = %s (unchanged)\n' "$dst"
-      return 0
-    fi
-    if [ "$FORCE" -eq 1 ]; then
-      cp -p "$src" "$dst"
-      printf '  ! %s (overwritten, --force)\n' "$dst"
-    else
-      cp -p "$dst" "${dst}.bak"
-      cp -p "$src" "$dst"
-      printf '  ~ %s (backup: %s.bak)\n' "$dst" "$dst"
-    fi
-  else
-    cp -p "$src" "$dst"
-    printf '  + %s\n' "$dst"
-  fi
-}
-
-check_env
-
-echo "spec-gate-kit ${VERSION} -> ${TARGET}"
-mkdir -p "$TARGET"
-
-# Dev-artifact blacklist: these files are git-tracked in the kit but must never
-# ship to a deployed target (Python caches, pytest caches, the test suites).
-# Patterns are matched against the absolute paths returned by `find` below.
-SHIP_EXCLUDES=(
-  -not -path '*/__pycache__/*'
-  -not -name '*.pyc'
-  -not -path '*/.pytest_cache/*'
-  -not -path '*/bin/tests/*'
-  -not -path '*/plugins/__tests__/*'
-)
-
-while IFS= read -r f; do
-  install_file "$f" "$TARGET/${f#"$ROOT"/}"
-done < <(find "$ROOT/config" -type f "${SHIP_EXCLUDES[@]}")
-
-install_file "$ROOT/README.md" "$TARGET/README.md"
-install_file "$ROOT/VERSION"   "$TARGET/VERSION"
-
-mkdir -p "$TARGET/.slim/spec"
-printf '  + %s (empty; kit contracts are not copied)\n' "$TARGET/.slim/spec/"
-
-# --- smoke ---------------------------------------------------------------
-python3 -c 'import json, pathlib'
-for p in config README.md VERSION .slim/spec; do
-  [ -e "$TARGET/$p" ] || { echo "smoke: missing ${TARGET}/${p}" >&2; exit 1; }
-done
-python3 -m json.tool "$TARGET/config/opencode.json" >/dev/null
-python3 -m json.tool "$TARGET/config/opencode.base.json" >/dev/null
-python3 -m json.tool "$TARGET/config/oh-my-opencode-slim.json" >/dev/null
-echo "smoke: OK"
+exec python3 "$KIT" "${ARGS[@]}" "${EXTRA[@]}"
