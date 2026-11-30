@@ -38,15 +38,15 @@ Modes
 ``config``
     Validates the shipped JSON snapshots (contract §3.2/§3.3):
 
-    * ``config/opencode.json``: ``permission.external_directory`` must not
-      mention ``~/.config/opencode/**`` or ``~/.local/share/opencode/**``,
-      neither as a key nor as a value (the live configuration of the author
-      must not appear in the shipped snapshot at all);
-    * ``config/oh-my-opencode-slim.json``: every agent's ``permission.bash``
-      (under ``presets.*`` and under ``agents.*``) must be an object map,
-      never a ``"allow"``/``"deny"`` string, and must not contain the
-      human-only CLIs ``spec-approve``, ``spec-revoke``, ``gate-off``,
-      ``gate-on`` as keys.
+    * ``examples/legacy/opencode.json``: ``permission.external_directory``
+      must not mention ``~/.config/opencode/**`` or
+      ``~/.local/share/opencode/**``, neither as a key nor as a value (the live
+      configuration of the author must not appear in the legacy example);
+    * ``examples/legacy/oh-my-opencode-slim.json``: every agent's
+      ``permission.bash`` (under ``presets.*`` and under ``agents.*``) must be
+      an object map, never a ``"allow"``/``"deny"`` string, and must not
+      contain the human-only CLIs ``spec-approve``, ``spec-revoke``,
+      ``gate-off``, ``gate-on`` as keys.
 
     Model names, prompts and MCP lists are deliberately not checked.
 
@@ -123,8 +123,9 @@ SKIP_SUFFIXES = frozenset({".pyc", ".pyo", ".so", ".o", ".a"})
 
 # --- config mode ------------------------------------------------------------
 
-OPENCODE_JSON = CONFIG_DIR / "opencode.json"
-SLIM_JSON = CONFIG_DIR / "oh-my-opencode-slim.json"
+LEGACY_DIR = REPO_ROOT / "examples" / "legacy"
+OPENCODE_JSON = LEGACY_DIR / "opencode.json"
+SLIM_JSON = LEGACY_DIR / "oh-my-opencode-slim.json"
 
 #: Must NOT appear (as a key or as a value) in ``permission.external_directory``.
 FORBIDDEN_EXTERNAL_DIRS = ("~/.config/opencode/**", "~/.local/share/opencode/**")
@@ -188,7 +189,7 @@ DOCTRINE_SUFFIXES = frozenset({".md", ".mdx", ".txt", ".rst"})
 # ---------------------------------------------------------------------------
 
 USAGE = """Usage:
-    python3 <config>/tools/gov/check_portability.py {paths|config|install}
+    python3 <config>/tools/gov/check_portability.py {paths|config|install|agents}
     python3 <config>/tools/gov/check_portability.py <mode> --help
     python3 <config>/tools/gov/check_portability.py --help
 
@@ -205,6 +206,8 @@ Modes (all read-only; the kit itself is never modified):
            snapshots (external_directory hardening; agent bash maps).
   install  Install core+skills into a temp target with install.sh, verify the
            deployed tree, and check completeness + the canonical receipt.
+  agents   Validate the agents pack: explicit include list, required/forbidden
+           roles, prompt budget, and no machine-specific tokens.
 
 Exit status: 0 clean (or not applicable), 1 violation, 2 usage/environment error.
 """
@@ -239,20 +242,21 @@ PATHS_HELP = """Mode paths:
 CONFIG_HELP = """Mode config:
     python3 <config>/tools/gov/check_portability.py config
 
-  Checks the shipped JSON snapshots (exit 1 on any violation, 'file: reason'
+  Checks the legacy JSON examples (exit 1 on any violation, 'file: reason'
   lines on stdout):
 
-    config/opencode.json
+    examples/legacy/opencode.json
         permission.external_directory must not mention
         '~/.config/opencode/**' or '~/.local/share/opencode/**', neither as a
         key nor as a value.
-    config/oh-my-opencode-slim.json
+    examples/legacy/oh-my-opencode-slim.json
         every agent's permission.bash (under presets.* and under agents.*)
         must be an object map, never a "allow"/"deny" string, and must not
         contain the human-only CLIs spec-approve, spec-revoke, gate-off,
         gate-on as keys.
 
-  Model names, prompts and MCP lists are not checked.
+  Model names, prompts and MCP lists are not checked.  The legacy examples are
+  not shipped into targets; an installed tree reports 'not applicable'.
 """
 
 INSTALL_HELP = """Mode install:
@@ -290,10 +294,27 @@ INSTALL_HELP = """Mode install:
   The temporary target is always removed (success or failure).
 """
 
+AGENTS_HELP = """Mode agents:
+    python3 <config>/tools/gov/check_portability.py agents
+
+  Validates the shipped ``agents`` pack (contract ``agents-pack-sync-p0``):
+
+    * ``kit.json`` agents include is an explicit list, not ``*.md``;
+    * ``docs-writer_append.md`` is present, ``librarian_append.md`` is absent;
+    * every included file exists in ``config/oh-my-opencode-slim/``;
+    * ``orchestrator_append.md`` is at most the hard prompt budget;
+    * no machine-specific tokens (author home, ``uv-ml-base``, legacy preset,
+      provider key names) appear in the installed appends.
+
+  Model names, project-owned snapshots and the live ``AGENTS.md`` are not
+  checked here; they are not installed by this pack.
+"""
+
 MODE_USAGE = {
     "paths": PATHS_HELP,
     "config": CONFIG_HELP,
     "install": INSTALL_HELP,
+    "agents": AGENTS_HELP,
 }
 
 
@@ -620,13 +641,16 @@ def _check_slim(doc: object) -> list[str]:
 
 
 def mode_config() -> int:
-    """Validate the hardened shipped JSON snapshots (contract §3.2/§3.3)."""
+    """Validate the hardened legacy JSON examples (contract §3.2/§3.3)."""
+    if not OPENCODE_JSON.is_file() and not SLIM_JSON.is_file():
+        print("check_portability: config: not applicable (legacy examples are not shipped)")
+        return EXIT_OK
     problems: list[str] = []
     for path, checker in ((OPENCODE_JSON, _check_opencode), (SLIM_JSON, _check_slim)):
         rel = path.relative_to(REPO_ROOT).as_posix()
         doc = load_json(path)
         if doc is None:
-            problems.append(f"{rel}: cannot read or parse the shipped JSON snapshot")
+            problems.append(f"{rel}: cannot read or parse the legacy JSON example")
             continue
         problems.extend(f"{rel}: {reason}" for reason in checker(doc))
     for problem in problems:
@@ -883,6 +907,92 @@ def mode_install() -> int:
 
 
 # ---------------------------------------------------------------------------
+# Mode: agents
+# ---------------------------------------------------------------------------
+
+AGENTS_DIR = CONFIG_DIR / "oh-my-opencode-slim"
+AGENTS_PROMPT_BUDGET = 6144
+AGENTS_REQUIRED = ("orchestrator_append.md", "docs-writer_append.md")
+AGENTS_FORBIDDEN_FILES = ("librarian_append.md",)
+AGENTS_FORBIDDEN_TOKENS = (
+    "big-pickle",
+    "uv-ml-base",
+    "OPENROUTER_API_KEY",
+    "~/ml_base",
+    "librarian_append",
+)
+
+
+def mode_agents() -> int:
+    """Validate the shipped ``agents`` pack (contract agents-pack-sync-p0)."""
+    kit_path = REPO_ROOT / "kit.json"
+    if not kit_path.is_file():
+        print("check_portability: agents: not applicable (kit.json is not shipped)")
+        return EXIT_OK
+    problems: list[str] = []
+    kit = load_json(kit_path)
+    if not isinstance(kit, dict):
+        problems.append("kit.json: cannot read or parse")
+    else:
+        packs = kit.get("packs")
+        agents = packs.get("agents") if isinstance(packs, dict) else None
+        include = agents.get("include") if isinstance(agents, dict) else None
+        if not isinstance(include, list) or not include:
+            problems.append("kit.json: packs.agents.include must be a non-empty list")
+        else:
+            if "*.md" in include:
+                problems.append("kit.json: agents include must be explicit, not '*.md'")
+            for name in AGENTS_REQUIRED:
+                if name not in include:
+                    problems.append(f"kit.json: agents include is missing {name}")
+            for name in include:
+                if not isinstance(name, str) or not name.endswith("_append.md"):
+                    problems.append(f"kit.json: agents include has non-append entry {name!r}")
+                    continue
+                if "librarian" in name:
+                    problems.append(f"kit.json: retired agent entry {name}")
+                    continue
+                path = AGENTS_DIR / name
+                if not path.is_file():
+                    problems.append(f"{path.relative_to(REPO_ROOT).as_posix()}: missing")
+                    continue
+                try:
+                    text = path.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError) as exc:
+                    problems.append(f"{path.relative_to(REPO_ROOT).as_posix()}: unreadable: {exc}")
+                    continue
+                for token in (FORBIDDEN_HOME, *AGENTS_FORBIDDEN_TOKENS):
+                    if token and token in text:
+                        problems.append(
+                            f"{path.relative_to(REPO_ROOT).as_posix()}: forbidden token {token!r}"
+                        )
+
+    for name in AGENTS_FORBIDDEN_FILES:
+        path = AGENTS_DIR / name
+        if path.exists():
+            problems.append(f"{path.relative_to(REPO_ROOT).as_posix()}: retired file present")
+
+    orchestrator = AGENTS_DIR / "orchestrator_append.md"
+    if orchestrator.is_file():
+        size = orchestrator.stat().st_size
+        if size > AGENTS_PROMPT_BUDGET:
+            problems.append(
+                f"{orchestrator.relative_to(REPO_ROOT).as_posix()}: {size} bytes "
+                f"exceeds budget {AGENTS_PROMPT_BUDGET}"
+            )
+
+    for problem in problems:
+        print(problem)
+    if problems:
+        print(f"check_portability: agents: FAIL ({len(problems)} violation(s))")
+        return EXIT_VIOLATION
+    count = len(include) if isinstance(kit, dict) and isinstance(packs, dict) and isinstance(agents, dict) and isinstance(include, list) else 0
+    size = orchestrator.stat().st_size if orchestrator.is_file() else 0
+    print(f"check_portability: agents: clean ({count} appends, orchestrator={size} bytes)")
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
@@ -890,6 +1000,7 @@ MODES = {
     "paths": mode_paths,
     "config": mode_config,
     "install": mode_install,
+    "agents": mode_agents,
 }
 
 

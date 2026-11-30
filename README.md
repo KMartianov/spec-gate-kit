@@ -1,6 +1,6 @@
 # spec-gate-kit — переносимый комплект управления спецификациями для OpenCode
 
-**Версия `0.8.1` · состояние контрактов — `config/bin/spec-status` · ревизии — `git log`**
+**Версия `0.8.2` · состояние контрактов — `config/bin/spec-status` · ревизии — `git log`**
 
 **Что это.** Самодостаточный набор механики «запрета кода без одобренной
 спецификации» для агентных сессий OpenCode: плагин Zero-Code Gate, CLI жизненного
@@ -24,15 +24,15 @@
 
 | Путь | Роль | Содержимое |
 |---|---|---|
-| `config/` | source managed-поставки | CLI, плагин, тесты, снапшоты, шаблоны, доктрина; какие именно файлы ставятся — `kit.json` (см. ниже) |
+| `config/` | source managed-поставки | CLI, плагин, тесты, шаблоны, доктрина; какие именно файлы ставятся — `kit.json` (см. ниже); legacy-снапшоты вынесены в `examples/legacy/` |
 | `kit.json` | логические packs поставки | `core` (`bin/**`), `skills`, `agents`; `project_owned` (`.slim/**`, `.gitignore`, `.github/**`); `executable ["bin/*"]` |
 | `MANIFEST.json` | source-манифест schema v2 | payload-only (`files`/`symlinks`), без `source`/`layout`; число файлов определяет `kit.py build` (не хардкодится в тексте); проверяется `kit.py build --check` |
 | `docs/` | human-owned документация | ADR, guides/notes, опциональные Diátaxis-страницы; `docs/**` — GOV-2 (tool-immutable), `documentation/**` — opt-in non-GOV2; `docs-lint` проверяет только контракты, `docs-fresh` — read-only freshness |
 | `research/` | исследовательские материалы + симуляция `research/sim/` | `M1…M4`, `S1…S6`, `SYNTHESIS.md`, `sim/` (скрипты + результаты) |
 | `.slim/spec/` | контракты самого кита, `notes/`, `archive/` | активные и архивные контракты — `config/bin/spec-status --brief`; очередь и назначение — `.slim/spec/ROADMAP.md` (индекс, не контракт); `notes/` — аудит |
 | `verify/` | DoD-evidence прогонов (`<id>.json`, schema v3) | **доказательство, не мусор**; число файлов не фиксируется |
-| `examples/` | сквозные примеры контрактов | `minimal/` (см. `examples/README.md`) |
-| `VERSION` | semver кита | `0.8.1` |
+| `examples/` | сквозные примеры контрактов | `minimal/` (см. `examples/README.md`) и `legacy/` — старые конфиги, **не** дефолт |
+| `VERSION` | semver кита | `0.8.2` |
 | `CHANGELOG.md` | история изменений | Keep a Changelog |
 | `DEBT.md` | отложенный долг | supply: file↔dir, lockfile, Napalm, `--empty-trash`, concurrency, case-insensitive; lanes: namespaced evidence, cross-lane id merge, removed-lane legacy, path/preflight follow-ups; docs: consumer/ADR render limits |
 | `install.sh` | managed-supply installer: plan / apply / verify / adopt | bash ≥ 4.4; plan по умолчанию; см. §3 |
@@ -60,16 +60,18 @@ LOC здесь не фиксируются (они гниют): `wc -l <path>` �
 | `config/bin/wave-run` | Волна; `--execute` representative через sibling `dod-run`, member evidence v3 с guard; fixed store |
 | `config/bin/gate-off`, `config/bin/gate-on` | Локальный escape hatch (`<root>/.slim/GATE-OFF`) — только человеку |
 | `config/bin/spec_scope.py` | `scope`/glob, `dod`, `approval_conflicts`, `evidence_state`; `repo_key`/`approval_dirs`/`is_linked_worktree`, `lane_policy`, `docs_policy`, freshness |
-| `config/tools/gov/check_portability.py` | Исполняемый чекер портируемости: `paths` / `config` / `install` (stdlib); `install` = target `kit.py verify` + completeness + receipt + independent hash |
+| `config/tools/gov/check_portability.py` | Исполняемый чекер портируемости: `paths` / `config` / `install` / `agents` (stdlib); `install` = target `kit.py verify` + completeness + receipt + independent hash; `agents` = explicit pack + prompt budget + no machine tokens |
 | `config/tools/gov/kit.py` | CLI managed supply: `build/plan/apply/verify/adopt`, schema v2; default selection from installed; `--select` one-shot; exit 0/1/2/3 |
 | `config/tools/gov/kit_manifest.py` | Payload-only schema v2, v1 legacy reader, selection/identity/state, atomic apply, manifest last |
 | `config/tools/gov/scope_vectors.json` | Вектор-кейсы glob-семантики `scope` |
+| `config/oh-my-opencode-slim/*_append.md` | `agents` pack: explicit include, compact orchestrator prompt, `docs-writer`, no `librarian`; `noesis` — optional pack |
+| `config/templates/AGENTS.snippet.md` | Минимальный AGENTS-сниппет для проекта (LaTeX, spec-gate, communication, compute) |
 
-**Тесты CLI** — `config/bin/tests/*.py` (20 файлов; число строк не фиксируется):
+**Тесты CLI** — `config/bin/tests/*.py` (21 файл; число строк не фиксируется):
 `test_audit_verify.py`, `test_docs_fresh.py`, `test_docs_lint.py`,
 `test_dod_run.py`, `test_freshness.py`, `test_gate_marker.py`,
-`test_kit_install.py`, `test_kit_manifest.py`, `test_kit_supply.py`,
-`test_portable_paths.py`, `test_scope_parity.py`, `test_spec_approve.py`,
+`test_kit_agents_pack.py`, `test_kit_install.py`, `test_kit_manifest.py`,
+`test_kit_supply.py`, `test_portable_paths.py`, `test_scope_parity.py`, `test_spec_approve.py`,
 `test_spec_new.py`, `test_spec_preflight.py`, `test_spec_retire.py`,
 `test_spec_revoke.py`, `test_spec_status.py`, `test_wave_run.py`,
 `test_wave_run_real_dod.py`, `test_worktree_lanes.py`.
@@ -408,6 +410,12 @@ bash install.sh --target DIR --apply --replace bin/spec-status --backup
   `.spec-gate-kit/manifest.json` (schema v2). Опциональные packs добавляют
   `skills/**` (`skills`) и `oh-my-opencode-slim/**` (`agents`); ставятся
   только выбранные. `install.sh` в target **не** поставляется.
+- **`agents` pack.** Ставит ровно 10 явно перечисленных `*_append.md`
+  (`orchestrator`, `explorer`, `oracle`, `fixer`, `council`, `docs-writer`,
+  `cpp-expert`, `python-expert`, `math-verifier`, `ml-expert`), без
+  `librarian` и без project-owned `AGENTS.md`/`opencode.json`/
+  `oh-my-opencode-slim.json`. `noesis` — optional pack; модели не пинятся.
+  Требуется `skills` pack.
 - **Project-owned** (никогда не пишутся/не удаляются): `AGENTS.md`, `ARCH.md`,
   `PROJECT.md`, `README.md`, `VERSION`, `.slim/**`, `verify/**`, `docs/**`,
   `documentation/**`, `data/**`, `.agent/**`, `.gitignore`, `.github/**`,
@@ -437,18 +445,11 @@ completeness) и install-smoke (`install.sh` plan/apply/verify).
 | `файл:line` | Что заменить |
 |---|---|
 | `config/command/spec-approve.md:9` | Абсолютный путь в `!`-строке TUI-команды — на путь целевой машины. **Правит только человек**: файл лежит в `deny`-зоне `config/command/**`, агент писать в него не вправе (GOV-2). |
-| `config/AGENTS.md:659,661` | Пути Python-окружения (`~/ml_base/.venv`, `uv pip …`) |
-| `config/AGENTS.md:662,664` | Локальные проекты/conda (`~/Projects/…`, `~/.conda/envs/…`) |
-| `config/AGENTS.md:359-370` | Таблица моделей/ролей (`opencode-go/*`) и их варианты |
-| `config/AGENTS.md:413-417` | Таблица councillors (`@council`) |
-| `config/opencode.json:5` | `permission.external_directory` (`*` deny, `~/Projects/**`, `/tmp/opencode/**`) — под вашу машину. Каталоги живой конфигурации OpenCode сюда добавлять **нельзя**. |
-| `config/opencode.json:318` | MCP `serena` (`command`) — бинарь берётся из `$PATH` |
-| `config/opencode.json:329` | MCP `jupyter` (`JUPYTER_URL`, `JUPYTER_TOKEN`) |
-| `config/opencode.json:342` | MCP `hf` (`url`) |
-| `config/opencode.json:347` | MCP `arxiv` (`uvx arxiv-mcp-server`) |
-| `config/opencode.json:355` | MCP `memory` (`MEMORY_FILE_PATH`) |
-| `config/opencode.json:45` | Провайдеры и ключи (`{env:…}`); рабочий по умолчанию — `OPENROUTER_API_KEY` |
-| `config/oh-my-opencode-slim.json:28-294` | 20× `opencode-go/*` (модели пресетов, council, кастомных агентов), промпты, объектные `bash`-карты |
+| `config/AGENTS.md` | **Legacy snapshot**, не дефолт: верхний баннер, старые host/preset/roster. Замените на проектный `AGENTS.md` + `config/templates/AGENTS.snippet.md`. |
+| `examples/legacy/opencode.json` | Старые провайдеры/MCP и ключ `plugin`; не копировать. Для проекта — свой `opencode.json` с `plugins`. |
+| `examples/legacy/oh-my-opencode-slim.json` | Старый preset `big-pickle`/4 агента; не копировать. Модели и roster — project-owned. |
+| `config/oh-my-opencode-slim/*_append.md` | `agents` pack: явный include, без `librarian`; `docs-writer` включён. Модели не пинятся. |
+| `config/templates/AGENTS.snippet.md` | Минимальные универсальные правила; merge в проектный `AGENTS.md`. |
 | `config/bin/spec-new:170` | Путь venv в генерируемом `README.md` (`~/ml_base/.venv`) |
 | `docs/**` | **human-owned (GOV-2)**: агент не трогает; редактирует человек в редакторе |
 
@@ -470,9 +471,11 @@ completeness) и install-smoke (`install.sh` plan/apply/verify).
 - `python3 config/tools/gov/kit.py build --check` — сверка source-манифеста с
   деревом; после правок managed-файлов сначала `kit.py build`, иначе `--check`
   красный (манифест не обновляется этим docs-изменением).
-- `python3 config/tools/gov/check_portability.py config` — снапшот харденизирован:
-  в `permission.external_directory` нет каталогов живой конфигурации OpenCode;
-  `bash` всех агентов — объектные карты без human-only CLI.
+- `python3 config/tools/gov/check_portability.py config` — legacy-примеры
+  харденизированы: в `permission.external_directory` нет каталогов живой
+  конфигурации OpenCode; `bash` всех агентов — объектные карты без human-only CLI.
+- `python3 config/tools/gov/check_portability.py agents` — explicit include,
+  prompt budget, `docs-writer` есть, `librarian` нет, machine tokens отсутствуют.
 - `python3 config/tools/gov/check_portability.py paths` — `rc=0`: жёстких
   нарушений нет; информационные `note:` про `~/.config/opencode` и архивные
   evidence не влияют на код возврата.

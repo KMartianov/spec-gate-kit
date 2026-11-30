@@ -1,5 +1,12 @@
 # AGENTS.md - OpenCode Configuration (Polyglot C++ / Python, CV/ML/DS)
 
+> [!WARNING]
+> **Legacy snapshot.** This document is a pre-0.8.1 example, not the kit
+> default. Its host version, preset (`big-pickle`), agent roster (`librarian`),
+> and environment paths are stale. The installer does not ship it. For a new
+> setup use `config/templates/AGENTS.snippet.md` and the current `agents` pack;
+> for a full example see `examples/legacy/`.
+
 This is the user-level OpenCode configuration directory (`~/.config/opencode`).
 It targets a **CV / ML / DS / systems-programming** workflow in **Python + C++**,
 coordinated by the `oh-my-opencode-slim` orchestrator (preset `big-pickle`).

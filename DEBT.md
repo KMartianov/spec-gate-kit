@@ -3,6 +3,15 @@
 Items deliberately out of scope for the current contracts. No ordering or
 delivery promise is implied.
 
+## Agents pack (`agents-pack-sync-p0`, 0.8.2)
+
+- **Optional packs** — `noesis` (with `skills/noesis` and commands),
+  `invar`, `marp-deck` are not in the default `agents` pack.
+- **Live self-host** — `selfhost-supply-p0` remains separate; this release
+  changes the kit source, not `~/.config/opencode`.
+- **Communication evaluation** — the 10-task human readability test is a
+  release follow-up, not a DoD gate; no clarity score is introduced.
+
 ## Supply (`managed-supply-fix-p0`, 0.6.0)
 
 - **File↔directory restructure** — `kit.py` refuses it explicitly in 0.6.0; a

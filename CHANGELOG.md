@@ -5,6 +5,34 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/);
 версионирование — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.8.2] — 2026-11-30
+
+Agents-pack release: the optional `agents` pack is now explicit, portable, and
+safe to install by default.
+
+### Added
+- Explicit `agents` include list in `kit.json`; `librarian_append.md` retired,
+  `docs-writer_append.md` added.
+- Compact `orchestrator_append.md` (communication kernel, spec-gate pointer,
+  LaTeX, compute fence, honesty) instead of the 27 KB legacy prompt.
+- `communication`, `synthesis`, `handoff`, `spec-gate` skills and
+  `project-brief` from the live config.
+- `templates/AGENTS.snippet.md`; `agents` README with version, dependency, and
+  project-owned policy.
+- `check_portability.py agents` and `test_kit_agents_pack.py` (explicit include,
+  required/forbidden roles, prompt budget, no machine tokens).
+
+### Changed
+- Legacy `AGENTS.md` and JSON snapshots are marked legacy; JSON snapshots moved
+  to `examples/legacy/` and are no longer shipped as defaults.
+- `check_portability.py config` validates the legacy examples when present and
+  reports `not applicable` in an installed tree.
+
+### Deferred
+- `noesis`/`invar`/`marp` as optional packs; `noesis-curator` is not in the
+  default agents pack.
+- Docs lifecycle consumer/CI and `release-1.0-p0` remain separate contracts.
+
 ## [0.8.1] — 2026-11-30
 
 ### Fixed

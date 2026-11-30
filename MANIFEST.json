@@ -126,6 +126,13 @@
       "source": "config/oh-my-opencode-slim/cpp-expert_append.md",
       "type": "file"
     },
+    "oh-my-opencode-slim/docs-writer_append.md": {
+      "mode": "0644",
+      "pack": "agents",
+      "sha256": "b21991a9113ef647064c189c4b9d242f52b3b056f4d0bccd6da437d6e12b3085",
+      "source": "config/oh-my-opencode-slim/docs-writer_append.md",
+      "type": "file"
+    },
     "oh-my-opencode-slim/explorer_append.md": {
       "mode": "0644",
       "pack": "agents",
@@ -138,13 +145,6 @@
       "pack": "agents",
       "sha256": "b21991a9113ef647064c189c4b9d242f52b3b056f4d0bccd6da437d6e12b3085",
       "source": "config/oh-my-opencode-slim/fixer_append.md",
-      "type": "file"
-    },
-    "oh-my-opencode-slim/librarian_append.md": {
-      "mode": "0644",
-      "pack": "agents",
-      "sha256": "b21991a9113ef647064c189c4b9d242f52b3b056f4d0bccd6da437d6e12b3085",
-      "source": "config/oh-my-opencode-slim/librarian_append.md",
       "type": "file"
     },
     "oh-my-opencode-slim/math-verifier_append.md": {
@@ -171,7 +171,7 @@
     "oh-my-opencode-slim/orchestrator_append.md": {
       "mode": "0644",
       "pack": "agents",
-      "sha256": "f87afda31bd51a6fc0b3c851bb294b3253a6a4ce0287d57a7570d431d6dd2559",
+      "sha256": "f445ad75803563ccb71e67198cad43274ff2ea4c2a14679b6f34a450b586e0be",
       "source": "config/oh-my-opencode-slim/orchestrator_append.md",
       "type": "file"
     },
@@ -245,6 +245,13 @@
       "source": "config/skills/codemap/scripts/codemap.test.ts",
       "type": "file"
     },
+    "skills/communication/SKILL.md": {
+      "mode": "0644",
+      "pack": "skills",
+      "sha256": "5737266a6ca4037e081fc78cddf157e32f39eb93161f30a593c48319c7d1d27e",
+      "source": "config/skills/communication/SKILL.md",
+      "type": "file"
+    },
     "skills/cpp-profiling/SKILL.md": {
       "mode": "0644",
       "pack": "skills",
@@ -273,6 +280,13 @@
       "source": "config/skills/deepwork/SKILL.md",
       "type": "file"
     },
+    "skills/handoff/SKILL.md": {
+      "mode": "0644",
+      "pack": "skills",
+      "sha256": "63ede1591955d38b4a1cbe0eb59c4792f0b4aa51f38655a4fdd73b5727c2c9a4",
+      "source": "config/skills/handoff/SKILL.md",
+      "type": "file"
+    },
     "skills/ml-experiment/SKILL.md": {
       "mode": "0644",
       "pack": "skills",
@@ -299,6 +313,13 @@
       "pack": "skills",
       "sha256": "0d8bacdd5f00b6ad33b5b43f376bce08314b86c97889c7ee12e6f33722b0fdf3",
       "source": "config/skills/oh-my-opencode-slim/SKILL.md",
+      "type": "file"
+    },
+    "skills/project-brief/SKILL.md": {
+      "mode": "0644",
+      "pack": "skills",
+      "sha256": "f2dda117907e224c06c45216b12da5e45c00afc100334057315d52e9ee85287b",
+      "source": "config/skills/project-brief/SKILL.md",
       "type": "file"
     },
     "skills/reflect/SKILL.md": {
@@ -336,11 +357,25 @@
       "source": "config/skills/simplify/codemap.md",
       "type": "file"
     },
+    "skills/spec-gate/SKILL.md": {
+      "mode": "0644",
+      "pack": "skills",
+      "sha256": "4f3e9a33a8ffe290626dc12992174b1cb2fd1bdf9709879dd00c640c8db0af25",
+      "source": "config/skills/spec-gate/SKILL.md",
+      "type": "file"
+    },
     "skills/sympy-verify/SKILL.md": {
       "mode": "0644",
       "pack": "skills",
       "sha256": "f5858a07a1b0de40e6684344a50e735344c8c3d103630dc327c28cb61c62a851",
       "source": "config/skills/sympy-verify/SKILL.md",
+      "type": "file"
+    },
+    "skills/synthesis/SKILL.md": {
+      "mode": "0644",
+      "pack": "skills",
+      "sha256": "1ede066db147f4c5ac709c443db4335427f9080f81aa91f6752f52eb31b906a1",
+      "source": "config/skills/synthesis/SKILL.md",
       "type": "file"
     },
     "skills/verification-planning/SKILL.md": {
@@ -355,6 +390,13 @@
       "pack": "skills",
       "sha256": "598cf7e84fc0dd1c1cb419098d802e4732ba24077f72fbff6bc23c5fead8999c",
       "source": "config/skills/worktrees/SKILL.md",
+      "type": "file"
+    },
+    "templates/AGENTS.snippet.md": {
+      "mode": "0644",
+      "pack": "core",
+      "sha256": "acea1bee2d3dfcfda93a23185f070a613b07572d0d5b7430d5834b54f59a9789",
+      "source": "config/templates/AGENTS.snippet.md",
       "type": "file"
     },
     "templates/ARCH.md": {
@@ -388,7 +430,7 @@
     "tools/gov/check_portability.py": {
       "mode": "0644",
       "pack": "core",
-      "sha256": "dc8d16a29a438a85c8ae480053f57449b279a1671c88531ef17650894377fc17",
+      "sha256": "9c4b3ac6c47861a6e9093a89463a22d5c90388cda3083f9e409b3f4b21eaaa47",
       "source": "config/tools/gov/check_portability.py",
       "type": "file"
     },
@@ -417,7 +459,7 @@
   "kind": "source",
   "kit": {
     "name": "spec-gate-kit",
-    "version": "0.8.1"
+    "version": "0.8.2"
   },
   "schema_version": 2,
   "symlinks": {}

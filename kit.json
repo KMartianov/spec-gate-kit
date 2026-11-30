@@ -28,7 +28,18 @@
     "agents": {
       "source": "config/oh-my-opencode-slim",
       "target": "oh-my-opencode-slim",
-      "include": ["*.md"],
+      "include": [
+        "orchestrator_append.md",
+        "explorer_append.md",
+        "oracle_append.md",
+        "fixer_append.md",
+        "council_append.md",
+        "docs-writer_append.md",
+        "cpp-expert_append.md",
+        "python-expert_append.md",
+        "math-verifier_append.md",
+        "ml-expert_append.md"
+      ],
       "exclude": []
     }
   },
