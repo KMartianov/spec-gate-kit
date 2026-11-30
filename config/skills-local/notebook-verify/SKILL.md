@@ -9,7 +9,7 @@ description: Deterministically verify agent-made edits to Jupyter .ipynb noteboo
 
 Notebooks lie: cells can run out of order, variables persist between runs, and committed outputs drift from the code. This skill makes verification deterministic: re-execute the notebook top-to-bottom from a fresh kernel and fail fast on any error, so only code that actually runs is trusted.
 
-All commands use the `ml_base` venv: `~/ml_base/.venv` (Python 3.12.12, jupyterlab 4.6.3, ipykernel 7.3.0). The registered kernel `uv-ml-base` ("UV: Machine Learning Base") is the one notebooks must run against.
+Use the project Python environment declared in `ARCH.md`/`AGENTS.md` (fallback `python3`). The notebook must run against the project kernel declared there; if none is declared, use `python3`. Do not assume a specific environment or kernel name.
 
 ## When to Use
 
@@ -34,14 +34,14 @@ This is a laptop. Never execute notebooks that train, use a GPU, or process larg
 ### 1. Pin the kernel and inspect the notebook
 
 ```bash
-~/ml_base/.venv/bin/jupyter kernelspec list
+jupyter kernelspec list
 ```
 
-Check the notebook's `metadata.kernelspec` matches `uv-ml-base`. A notebook whose kernel is uninstalled or stale is already suspicious — rewrite the kernelspec before executing:
+Check the notebook's `metadata.kernelspec` matches `python3`. A notebook whose kernel is uninstalled or stale is already suspicious — rewrite the kernelspec before executing:
 
 ```bash
-~/ml_base/.venv/bin/jupyter nbconvert nb.ipynb \
-  --to notebook --ExecutePreprocessor.kernel_name=uv-ml-base \
+jupyter nbconvert nb.ipynb \
+  --to notebook --ExecutePreprocessor.kernel_name=python3 \
   --output nb.ipynb
 ```
 
@@ -49,35 +49,35 @@ Check the notebook's `metadata.kernelspec` matches `uv-ml-base`. A notebook whos
 
 ```bash
 cd /path/to/notebook
-~/ml_base/.venv/bin/jupyter nbconvert --to notebook --execute --inplace nb.ipynb \
+jupyter nbconvert --to notebook --execute --inplace nb.ipynb \
   --ExecutePreprocessor.timeout=600 \
-  --ExecutePreprocessor.kernel_name=uv-ml-base
+  --ExecutePreprocessor.kernel_name=python3
 ```
 
 This starts a **fresh kernel**, runs cells in order, and raises on the first cell error — no partial trust. A long-running cell must be a red flag on a laptop: shrink the data before re-running.
 
 ### 3. Fail-fast cell-level checks with nbval
 
-`pytest` is not in the venv — install once:
+If `pytest` and `nbval` are missing, install them once:
 
 ```bash
-uv pip install --python ~/ml_base/.venv/bin/python pytest nbval
+python -m pip install pytest nbval
 ```
 
 Then:
 
 ```bash
-~/ml_base/.venv/bin/python -m pytest --nbval nb.ipynb          # strict: outputs must match
-~/ml_base/.venv/bin/python -m pytest --nbval-lax nb.ipynb      # loose: only no-error + no warning
+python -m pytest --nbval nb.ipynb          # strict: outputs must match
+python -m pytest --nbval-lax nb.ipynb      # loose: only no-error + no warning
 ```
 
-Strict nbval is brittle for float output; `--nbval-lax` is the right default for agent-made edits. Run it inside a fresh venv-less directory or use `--sanitize-with` when paths/timestamps leak into outputs.
+Strict nbval is brittle for float output; `--nbval-lax` is the right default for agent-made edits. Run it in a clean environment or use `--sanitize-with` when paths/timestamps leak into outputs.
 
 ### 4. Parameterized runs with papermill
 
 ```bash
-uv pip install --python ~/ml_base/.venv/bin/python papermill
-~/ml_base/.venv/bin/papermill in.ipynb out.ipynb -p name value -p n_batches 2
+python -m pip install papermill
+papermill in.ipynb out.ipynb -p name value -p n_batches 2
 ```
 
 The input notebook stays pristine; the output notebook records the run. Use for smoke-testing the same notebook on tiny subsets (e.g. `-p max_rows 1000`) before trusting the full run.
@@ -85,10 +85,10 @@ The input notebook stays pristine; the output notebook records the run. Use for 
 ### 5. Paired source + git-friendly diffs with jupytext
 
 ```bash
-uv pip install --python ~/ml_base/.venv/bin/python jupytext
-~/ml_base/.venv/bin/jupytext --set-formats ipynb,py --sync nb.ipynb
+python -m pip install jupytext
+jupytext --set-formats ipynb,py --sync nb.ipynb
 # after that:
-~/ml_base/.venv/bin/jupytext --sync nb.ipynb
+jupytext --sync nb.ipynb
 ```
 
 `nb.py` becomes the reviewable diff surface in git while `nb.ipynb` stays the executable artifact. In CI or pre-commit, a sync mismatch means the paired files drifted. Keep both in sync after every edit round.
@@ -97,10 +97,10 @@ uv pip install --python ~/ml_base/.venv/bin/python jupytext
 
 ```bash
 # strip all outputs + execution counts in place:
-~/ml_base/.venv/bin/jupyter nbconvert --to notebook --clear-output --inplace nb.ipynb
+jupyter nbconvert --to notebook --clear-output --inplace nb.ipynb
 # or nbstripout (also strips metadata like execution counts):
-uv pip install --python ~/ml_base/.venv/bin/python nbstripout
-~/ml_base/.venv/bin/nbstripout nb.ipynb
+python -m pip install nbstripout
+nbstripout nb.ipynb
 ```
 
 Policy: **never leave freshly-executed outputs in a committed notebook unless explicitly asked.** Clear outputs after verification passes. Outputs hid diffs, bloat the repo, and invite "trust the output" bugs.
@@ -110,10 +110,10 @@ Policy: **never leave freshly-executed outputs in a committed notebook unless ex
 - Never rely on out-of-order execution. If a cell needs a variable defined later, that is a bug — reorder the cells.
 - Treat hidden state as a bug: a notebook that only works because of `%run` history, cached variables, or previous sessions is not verified. Fresh-kernel execution is the only valid verdict.
 - Never trust committed outputs as evidence. Only outputs produced by your own clean execution count.
-- Report the verdict: `executed cleanly (fresh kernel, kernel=uv-ml-base, timeout=600)` or the exact cell/error that failed.
-- If execution needs packages not in the venv, add them explicitly: `uv pip install --python ~/ml_base/.venv/bin/python <pkg>` (or a one-off `uv run --with <pkg>`), never silently.
+- Report the verdict: `executed cleanly (fresh kernel, kernel=python3, timeout=600)` or the exact cell/error that failed.
+- If execution needs missing packages, add them explicitly: `python -m pip install <pkg>` (or a one-off `uv run --with <pkg>`), never silently.
 - `jupyter_collaboration` is NOT installed and must not be assumed available; live-sync Jupyter MCP is out of scope for verification.
 
 ## Final-state verification
 
-After edits and clean execution, run `--nbval-lax` once more, clear outputs, confirm the kernelspec is `uv-ml-base`, and report execution + nbval results in the summary.
+After edits and clean execution, run `--nbval-lax` once more, clear outputs, confirm the kernelspec is `python3`, and report execution + nbval results in the summary.

@@ -25,6 +25,12 @@
       "include": ["**"],
       "exclude": ["**/__pycache__/**", "**/*.pyc"]
     },
+    "skills-local": {
+      "source": "config/skills-local",
+      "target": "skills",
+      "include": ["**"],
+      "exclude": ["**/__pycache__/**", "**/*.pyc"]
+    },
     "agents": {
       "source": "config/oh-my-opencode-slim",
       "target": "oh-my-opencode-slim",
@@ -33,7 +39,14 @@
         "explorer_append.md",
         "oracle_append.md",
         "fixer_append.md",
-        "council_append.md",
+        "council_append.md"
+      ],
+      "exclude": []
+    },
+    "agents-custom": {
+      "source": "config/oh-my-opencode-slim",
+      "target": "oh-my-opencode-slim",
+      "include": [
         "docs-writer_append.md",
         "cpp-expert_append.md",
         "python-expert_append.md",

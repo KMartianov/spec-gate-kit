@@ -9,7 +9,7 @@ description: Bind C++ to Python with pybind11 or nanobind, integrate via CMake, 
 
 Expose C++ to Python with a binding layer. Two mature options dominate: **pybind11** (broad ecosystem, mature, heavier per-call overhead, larger binaries) and **nanobind** (same author lineage, ~2–4× lower call overhead, ~50–70% smaller binaries, first-class `nb::ndarray`/ownership, pybind11-compatible API but not ABI-compatible). Pick one per module; never mix binding libraries in one extension.
 
-Local Python env: **`~/ml_base/.venv`** (Python **3.12.12**, numpy/scipy/torch). Build with that interpreter explicitly so the extension matches the ABI — a module built against another Python fails at import.
+Local Python env: the project Python environment declared in `ARCH.md`/`AGENTS.md` (fallback `.venv`). Build with that interpreter explicitly so the extension matches the ABI — a module built against another Python fails at import.
 
 ## When to Use
 
@@ -211,16 +211,16 @@ sdist.include = ["src/**", "include/**", "CMakeLists.txt"]
 Layout: `pyproject.toml`, `CMakeLists.txt`, `include/mathkit/`, `src/mathkit/`, `python/mathkit/__init__.py`, `tests/`.
 
 ```bash
-~/ml_base/.venv/bin/python -m pip install -U scikit-build-core pybind11 nanobind
-~/ml_base/.venv/bin/python -m pip install -e . --no-build-isolation
-~/ml_base/.venv/bin/python -m pytest tests/test_mathkit.py -q
+python -m pip install -U scikit-build-core pybind11 nanobind
+python -m pip install -e . --no-build-isolation
+python -m pytest tests/test_mathkit.py -q
 ```
 
 `--no-build-isolation` reuses the venv's pinned bindings. Full wheel/sdist matrices and large-array/GPU benchmarks belong in CI/cluster; enable `MATHKIT_BUILD_TESTS` via `-DMATHKIT_BUILD_TESTS=ON` for local C++ tests. Match the NumPy C-API level to the venv — a wheel built against numpy 2.x will not import under 1.x.
 
 ## Debugging Mixed Stacks
 
-- `undefined symbol: Py...` on import → interpreter ABI mismatch: rebuild with `-DPython_EXECUTABLE=~/ml_base/.venv/bin/python`.
+- `undefined symbol: Py...` on import → interpreter ABI mismatch: rebuild with `-DPython_EXECUTABLE=.venv/bin/python` (or the project interpreter).
 - Segfault touching Python objects without the GIL → add `gil_scoped_acquire` or narrow the release scope.
 - C++ crash in a callback: build `-g`, run under gdb; enable `faulthandler.enable()` on the Python side.
 - ASan with Python is noisy (uninstrumented interpreter). Test the kernel standalone under ASan; for the module set `ASAN_OPTIONS=detect_leaks=0` and expect Python-internal false positives.
@@ -241,7 +241,7 @@ Layout: `pyproject.toml`, `CMakeLists.txt`, `include/mathkit/`, `src/mathkit/`, 
 
 ## Verification Checklist
 
-- [ ] Built against `~/ml_base/.venv` Python 3.12.12 (explicit `Python_EXECUTABLE`)
+- [ ] Built against the project Python environment (explicit `Python_EXECUTABLE`)
 - [ ] One binding library per module (no pybind11 + nanobind together)
 - [ ] GIL released only around pure-C++ regions, RAII-scoped
 - [ ] numpy interop is zero-copy; `keep_alive` where a view outlives its buffer

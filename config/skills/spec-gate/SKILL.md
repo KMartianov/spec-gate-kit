@@ -22,7 +22,8 @@ active, human-approved contract.
    - a `dod` fence;
    - an approval section.
 4. Ask the human to approve:
-   `~/.config/opencode/bin/spec-approve <slug>` or `/spec-approve <slug>`.
+   `bin/spec-approve <slug>` from the config root, or `/spec-approve <slug>`
+   in the TUI.
    Agents must not run the approval CLI, create an approval record, or edit the
    status line.
 5. After approval, write only paths covered by `scope` and not covered by

@@ -7,9 +7,9 @@ description: Rigorously verify mathematical claims, identities, and derivations 
 
 ## Overview
 
-Never assert a math result because it "looks right". Every claim gets an actual computation: a symbolic answer from sympy 1.14.0 (in `~/ml_base/.venv`), cross-checked numerically on a domain with random and edge points, and reported with a verdict and the code that produced it.
+Never assert a math result because it "looks right". Every claim gets an actual computation: a symbolic answer from sympy in the project Python environment, cross-checked numerically on a domain with random and edge points, and reported with a verdict and the code that produced it.
 
-The verification script is a throwaway file under `/tmp/opencode` run with the ml_base Python. Nothing goes into the user's repo unless it is the final verdict.
+The verification script is a throwaway file under `/tmp/opencode` run with the project Python. Nothing goes into the user's repo unless it is the final verdict.
 
 ## When to Use
 
@@ -22,7 +22,7 @@ The verification script is a throwaway file under `/tmp/opencode` run with the m
 **When NOT to use:**
 
 - Pure trivial arithmetic (2+2, 5*7) — that's not a claim, just a computation
-- The real need is a citation or documentation lookup — that is librarian work, not verification
+- The real need is a citation or documentation lookup — that is explorer work, not verification
 - Numerically intensive work better served by numpy/scipy directly (that's `scientific-python`)
 - When the assertion is about observed data, not math — that's statistics (`ml-experiment`)
 
@@ -38,7 +38,7 @@ x = sp.Symbol('x', real=True)
 claim = sp.sin(x)**2 + sp.cos(x)**2
 print(sp.simplify(claim))
 EOF
-~/ml_base/.venv/bin/python /tmp/opencode/verify_XXXX.py
+python /tmp/opencode/verify_XXXX.py
 ```
 
 One claim per script or per clearly-labeled section. Print the claim, the symbolic result, and the numeric checks.
@@ -105,8 +105,8 @@ Never emit a claim without a verdict. Never write `verified` without showing the
 ### 5. Math in docstrings: doctest
 
 ```bash
-uv pip install --python ~/ml_base/.venv/bin/python pytest
-~/ml_base/.venv/bin/python -m pytest --doctest-modules path/to/module.py
+python -m pip install pytest
+python -m pytest --doctest-modules path/to/module.py
 ```
 
 Put the example and expected value in the docstring; the doctest *is* the verification. If the docstring math needs sympy, import it in the doctest setup line or keep the doctest numeric.

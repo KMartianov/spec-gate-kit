@@ -1,0 +1,24 @@
+{
+  "agents": {
+    "docs-writer": {
+      "inheritModelFrom": "orchestrator",
+      "description": "Documentation writer: README, guides, reference, ADR, changelog"
+    },
+    "cpp-expert": {
+      "inheritModelFrom": "orchestrator",
+      "description": "C++ specialist: CMake, memory safety, performance"
+    },
+    "python-expert": {
+      "inheritModelFrom": "orchestrator",
+      "description": "Python specialist: scientific stack, notebooks, reproducible pipelines"
+    },
+    "math-verifier": {
+      "inheritModelFrom": "orchestrator",
+      "description": "Independent math verification: sympy, numeric cross-checks"
+    },
+    "ml-expert": {
+      "inheritModelFrom": "orchestrator",
+      "description": "ML/CV/DS methodology: experiments, metrics, honest evaluation"
+    }
+  }
+}

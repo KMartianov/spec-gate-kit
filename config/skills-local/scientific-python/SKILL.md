@@ -7,7 +7,7 @@ description: Write correct, fast, reproducible numpy, scipy, pandas, polars, sci
 
 ## Overview
 
-The ml_base venv (`~/ml_base/.venv`, Python 3.12.12) has numpy 2.5.2, scipy 1.18.1, pandas 3.0.5, polars 1.44.1, scikit-learn 1.9.0, sympy 1.14.0, torch 2.13.0+cu130, matplotlib 3.11.1. This skill covers the idioms that keep that code correct, fast, and reproducible — and the pitfalls that quietly corrupt results.
+Use the project Python environment declared in `ARCH.md`/`AGENTS.md` (fallback `python3`). Check the installed versions there with `python -c "import numpy, scipy, pandas, polars, sklearn, sympy; ..."`; exact pins are project-owned. This skill covers the idioms that keep that code correct, fast, and reproducible — and the pitfalls that quietly corrupt results.
 
 **Hard constraint: this is a laptop.** All local work is tiny repros, smoke tests, unit-ish checks, and small benchmarks. Anything touching full datasets, GPUs, or minutes-long compute is written as a cluster-ready script and run by the user manually (see `ml-experiment`).
 
@@ -106,7 +106,7 @@ for chunk in pd.read_csv("big.csv", chunksize=200_000):
 ```
 
 - `pd.read_csv(..., usecols=[...], dtype={...})` cuts memory before reading.
-- Large parquet: polars `scan_parquet` + streaming; or `pyarrow.parquet.ParquetFile.iter_batches` (pyarrow not in venv — add with `uv pip install --python ~/ml_base/.venv/bin/python pyarrow` if needed).
+- Large parquet: polars `scan_parquet` + streaming; or `pyarrow.parquet.ParquetFile.iter_batches` (if pyarrow is missing, add it with `python -m pip install pyarrow` in the project environment).
 - If the job still exceeds memory or a few minutes, it's a cluster job — stop and escalate.
 
 ## scipy for stats / optimization / linear algebra
@@ -136,7 +136,7 @@ model = make_pipeline(StandardScaler(), LogisticRegression())
 Keep benchmarks small and local-only:
 
 ```bash
-~/ml_base/.venv/bin/python -m timeit -n 1000 \
+python -m timeit -n 1000 \
   -s "import numpy as np; a = np.random.default_rng(0).random(1000)" "a.sum()"
 ```
 

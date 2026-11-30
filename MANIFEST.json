@@ -121,14 +121,14 @@
     },
     "oh-my-opencode-slim/cpp-expert_append.md": {
       "mode": "0644",
-      "pack": "agents",
+      "pack": "agents-custom",
       "sha256": "b21991a9113ef647064c189c4b9d242f52b3b056f4d0bccd6da437d6e12b3085",
       "source": "config/oh-my-opencode-slim/cpp-expert_append.md",
       "type": "file"
     },
     "oh-my-opencode-slim/docs-writer_append.md": {
       "mode": "0644",
-      "pack": "agents",
+      "pack": "agents-custom",
       "sha256": "b21991a9113ef647064c189c4b9d242f52b3b056f4d0bccd6da437d6e12b3085",
       "source": "config/oh-my-opencode-slim/docs-writer_append.md",
       "type": "file"
@@ -149,14 +149,14 @@
     },
     "oh-my-opencode-slim/math-verifier_append.md": {
       "mode": "0644",
-      "pack": "agents",
+      "pack": "agents-custom",
       "sha256": "b21991a9113ef647064c189c4b9d242f52b3b056f4d0bccd6da437d6e12b3085",
       "source": "config/oh-my-opencode-slim/math-verifier_append.md",
       "type": "file"
     },
     "oh-my-opencode-slim/ml-expert_append.md": {
       "mode": "0644",
-      "pack": "agents",
+      "pack": "agents-custom",
       "sha256": "b21991a9113ef647064c189c4b9d242f52b3b056f4d0bccd6da437d6e12b3085",
       "source": "config/oh-my-opencode-slim/ml-expert_append.md",
       "type": "file"
@@ -171,13 +171,13 @@
     "oh-my-opencode-slim/orchestrator_append.md": {
       "mode": "0644",
       "pack": "agents",
-      "sha256": "f445ad75803563ccb71e67198cad43274ff2ea4c2a14679b6f34a450b586e0be",
+      "sha256": "0cc2a348a55b516e7f35ea0e3e50d19c42e8072b7a0af14ceee3c2203d72c869",
       "source": "config/oh-my-opencode-slim/orchestrator_append.md",
       "type": "file"
     },
     "oh-my-opencode-slim/python-expert_append.md": {
       "mode": "0644",
-      "pack": "agents",
+      "pack": "agents-custom",
       "sha256": "b21991a9113ef647064c189c4b9d242f52b3b056f4d0bccd6da437d6e12b3085",
       "source": "config/oh-my-opencode-slim/python-expert_append.md",
       "type": "file"
@@ -189,62 +189,6 @@
       "source": "config/plugins/spec-gate.ts",
       "type": "file"
     },
-    "skills/clonedeps/README.md": {
-      "mode": "0644",
-      "pack": "skills",
-      "sha256": "b1a701f9459a7c25cdc55178d04844ad707ecaa4d0bf48801e3da42a3c9f46b4",
-      "source": "config/skills/clonedeps/README.md",
-      "type": "file"
-    },
-    "skills/clonedeps/SKILL.md": {
-      "mode": "0644",
-      "pack": "skills",
-      "sha256": "8e7a0ef28cccd2c54a6e091f470d41c6be3a0ef3a0e9414d06912b3a4d845a48",
-      "source": "config/skills/clonedeps/SKILL.md",
-      "type": "file"
-    },
-    "skills/clonedeps/codemap.md": {
-      "mode": "0644",
-      "pack": "skills",
-      "sha256": "25329a65dcafdd4108be1a6b993489a2a2ff91e7561ca1b2fa3b4c064b695fcd",
-      "source": "config/skills/clonedeps/codemap.md",
-      "type": "file"
-    },
-    "skills/codemap/README.md": {
-      "mode": "0644",
-      "pack": "skills",
-      "sha256": "fab8e2159592b290b5615f2b234082f5c1d4283a538df9f9542afa841c76fa0b",
-      "source": "config/skills/codemap/README.md",
-      "type": "file"
-    },
-    "skills/codemap/SKILL.md": {
-      "mode": "0644",
-      "pack": "skills",
-      "sha256": "3befad8d7c35ec7d33de663588b5b1a394179d79ca3bd8ec8c029597f5853e0c",
-      "source": "config/skills/codemap/SKILL.md",
-      "type": "file"
-    },
-    "skills/codemap/codemap.md": {
-      "mode": "0644",
-      "pack": "skills",
-      "sha256": "0e5298c0d4f931a93bb6da06d2211d9a8635d4a0396f3b6b8d8651907b690450",
-      "source": "config/skills/codemap/codemap.md",
-      "type": "file"
-    },
-    "skills/codemap/scripts/codemap.mjs": {
-      "mode": "0644",
-      "pack": "skills",
-      "sha256": "a6e59ec16f7b7e5de185a9cf35933c23e94dfaab3389a99eed66a7ece3c1fdb5",
-      "source": "config/skills/codemap/scripts/codemap.mjs",
-      "type": "file"
-    },
-    "skills/codemap/scripts/codemap.test.ts": {
-      "mode": "0644",
-      "pack": "skills",
-      "sha256": "bd94813c7545a1fe0fa46f2c8967cb7b3d8531b78e7ff313d923cabad996d569",
-      "source": "config/skills/codemap/scripts/codemap.test.ts",
-      "type": "file"
-    },
     "skills/communication/SKILL.md": {
       "mode": "0644",
       "pack": "skills",
@@ -254,30 +198,23 @@
     },
     "skills/cpp-profiling/SKILL.md": {
       "mode": "0644",
-      "pack": "skills",
+      "pack": "skills-local",
       "sha256": "8ec07ad31a517cbdd9298e806598ec80efd0e2605f68f8fc8975f547b137378c",
-      "source": "config/skills/cpp-profiling/SKILL.md",
+      "source": "config/skills-local/cpp-profiling/SKILL.md",
       "type": "file"
     },
     "skills/cpp-python-interop/SKILL.md": {
       "mode": "0644",
-      "pack": "skills",
-      "sha256": "e8fdfb7d4b7f237681d18e12e933fca6c7f8a7507e9239e7e1b5d2ec1158bb3e",
-      "source": "config/skills/cpp-python-interop/SKILL.md",
+      "pack": "skills-local",
+      "sha256": "da83b64e3012c30508c5c4cbca034b808dc82352dd9b7717c827567ab8561126",
+      "source": "config/skills-local/cpp-python-interop/SKILL.md",
       "type": "file"
     },
     "skills/cpp-sanitizers/SKILL.md": {
       "mode": "0644",
-      "pack": "skills",
+      "pack": "skills-local",
       "sha256": "e90dd04f2c77f7a60cb3693675ddd5d575cddbe509c9d5d9e6c7630d0e88a744",
-      "source": "config/skills/cpp-sanitizers/SKILL.md",
-      "type": "file"
-    },
-    "skills/deepwork/SKILL.md": {
-      "mode": "0644",
-      "pack": "skills",
-      "sha256": "1f840df7be35fb33e87a14e63892ada09c0d71264e544c48ad95f27656326ef3",
-      "source": "config/skills/deepwork/SKILL.md",
+      "source": "config/skills-local/cpp-sanitizers/SKILL.md",
       "type": "file"
     },
     "skills/handoff/SKILL.md": {
@@ -289,86 +226,51 @@
     },
     "skills/ml-experiment/SKILL.md": {
       "mode": "0644",
-      "pack": "skills",
-      "sha256": "24b5801520bce60d65f32e9322a252e73be3cf9d0a4266ffcb8fd6d07ffbf7c2",
-      "source": "config/skills/ml-experiment/SKILL.md",
+      "pack": "skills-local",
+      "sha256": "b1e65c497ec92d4d73f480875b4450d2f9e337b34c43406936ae918aad8f9afb",
+      "source": "config/skills-local/ml-experiment/SKILL.md",
       "type": "file"
     },
     "skills/modern-cmake/SKILL.md": {
       "mode": "0644",
-      "pack": "skills",
+      "pack": "skills-local",
       "sha256": "c897504a476ecfb32fd6c774f60d42cfe0365b0e5ebdd83d18ba173a80dd366c",
-      "source": "config/skills/modern-cmake/SKILL.md",
+      "source": "config/skills-local/modern-cmake/SKILL.md",
       "type": "file"
     },
     "skills/notebook-verify/SKILL.md": {
       "mode": "0644",
-      "pack": "skills",
-      "sha256": "f371e651d461eac8898aa9a90649fa79f3383656272ae0a328f21e8f1910f9e0",
-      "source": "config/skills/notebook-verify/SKILL.md",
-      "type": "file"
-    },
-    "skills/oh-my-opencode-slim/SKILL.md": {
-      "mode": "0644",
-      "pack": "skills",
-      "sha256": "0d8bacdd5f00b6ad33b5b43f376bce08314b86c97889c7ee12e6f33722b0fdf3",
-      "source": "config/skills/oh-my-opencode-slim/SKILL.md",
+      "pack": "skills-local",
+      "sha256": "f84c1368ce34b082693a2df1a8746eb08a8462b91c16730fd6ce1f5231712293",
+      "source": "config/skills-local/notebook-verify/SKILL.md",
       "type": "file"
     },
     "skills/project-brief/SKILL.md": {
       "mode": "0644",
-      "pack": "skills",
+      "pack": "skills-local",
       "sha256": "f2dda117907e224c06c45216b12da5e45c00afc100334057315d52e9ee85287b",
-      "source": "config/skills/project-brief/SKILL.md",
-      "type": "file"
-    },
-    "skills/reflect/SKILL.md": {
-      "mode": "0644",
-      "pack": "skills",
-      "sha256": "3e7edc3d65599b3d0ec7ceea768f086be734ce6edcea9cc7a7166986ae227dbb",
-      "source": "config/skills/reflect/SKILL.md",
+      "source": "config/skills-local/project-brief/SKILL.md",
       "type": "file"
     },
     "skills/scientific-python/SKILL.md": {
       "mode": "0644",
-      "pack": "skills",
-      "sha256": "d0d7b4777dac6f052caf8fff48e6221efe1839680154e8c4ffcc474e144f8ca1",
-      "source": "config/skills/scientific-python/SKILL.md",
-      "type": "file"
-    },
-    "skills/simplify/README.md": {
-      "mode": "0644",
-      "pack": "skills",
-      "sha256": "30e479208ff37a348388284f434fde6b9ca9cbf704c56f21781b6175021cc7ad",
-      "source": "config/skills/simplify/README.md",
-      "type": "file"
-    },
-    "skills/simplify/SKILL.md": {
-      "mode": "0644",
-      "pack": "skills",
-      "sha256": "29e126c20e8310fad21bd0db5fe4225c88538aa8585b1efbc9726a684643cf10",
-      "source": "config/skills/simplify/SKILL.md",
-      "type": "file"
-    },
-    "skills/simplify/codemap.md": {
-      "mode": "0644",
-      "pack": "skills",
-      "sha256": "1294ff736984194660510db9ff1e288f0abf72f1b8569db16a505c39587267e7",
-      "source": "config/skills/simplify/codemap.md",
+      "pack": "skills-local",
+      "sha256": "6b8aacd3b290825683fad22a197c771e8c40cc252864e8c139427a0a720de460",
+      "source": "config/skills-local/scientific-python/SKILL.md",
       "type": "file"
     },
     "skills/spec-gate/SKILL.md": {
       "mode": "0644",
       "pack": "skills",
-      "sha256": "4f3e9a33a8ffe290626dc12992174b1cb2fd1bdf9709879dd00c640c8db0af25",
+      "sha256": "ac0a240c00935e644b083b291bd7709bbf242fb717d7f84edd9fb037c3b14ba5",
       "source": "config/skills/spec-gate/SKILL.md",
       "type": "file"
     },
     "skills/sympy-verify/SKILL.md": {
       "mode": "0644",
-      "pack": "skills",
-      "sha256": "f5858a07a1b0de40e6684344a50e735344c8c3d103630dc327c28cb61c62a851",
-      "source": "config/skills/sympy-verify/SKILL.md",
+      "pack": "skills-local",
+      "sha256": "696be9f5631c398befb9914c57a421bbcf57c4ac0cbc1e320ec6fe319aec255f",
+      "source": "config/skills-local/sympy-verify/SKILL.md",
       "type": "file"
     },
     "skills/synthesis/SKILL.md": {
@@ -376,20 +278,6 @@
       "pack": "skills",
       "sha256": "1ede066db147f4c5ac709c443db4335427f9080f81aa91f6752f52eb31b906a1",
       "source": "config/skills/synthesis/SKILL.md",
-      "type": "file"
-    },
-    "skills/verification-planning/SKILL.md": {
-      "mode": "0644",
-      "pack": "skills",
-      "sha256": "7d2f4db38901c82a2884284805ebe4105b813933ba5cdca572acfed5b92e83c5",
-      "source": "config/skills/verification-planning/SKILL.md",
-      "type": "file"
-    },
-    "skills/worktrees/SKILL.md": {
-      "mode": "0644",
-      "pack": "skills",
-      "sha256": "598cf7e84fc0dd1c1cb419098d802e4732ba24077f72fbff6bc23c5fead8999c",
-      "source": "config/skills/worktrees/SKILL.md",
       "type": "file"
     },
     "templates/AGENTS.snippet.md": {
@@ -413,10 +301,17 @@
       "source": "config/templates/adr-template.md",
       "type": "file"
     },
+    "templates/custom-agents.example.json": {
+      "mode": "0644",
+      "pack": "core",
+      "sha256": "1f2d9884537b0d49b62654cde8afb9ddc71981c554fa1fec4fd05e1494a841ff",
+      "source": "config/templates/custom-agents.example.json",
+      "type": "file"
+    },
     "templates/spec-template.md": {
       "mode": "0644",
       "pack": "core",
-      "sha256": "4607297a7ea8a012f08271b6820f650340e0e372af67099b16ca87ccfb271929",
+      "sha256": "89373f3889d453a59667f982627aadf08e45c937046f9f28488cc9fc7e66745e",
       "source": "config/templates/spec-template.md",
       "type": "file"
     },
@@ -430,7 +325,7 @@
     "tools/gov/check_portability.py": {
       "mode": "0644",
       "pack": "core",
-      "sha256": "9c4b3ac6c47861a6e9093a89463a22d5c90388cda3083f9e409b3f4b21eaaa47",
+      "sha256": "9d1343e648beb21ed60e12eb1e226955c74c79b4e50d5d02ca0afd088c2af494",
       "source": "config/tools/gov/check_portability.py",
       "type": "file"
     },
@@ -459,7 +354,7 @@
   "kind": "source",
   "kit": {
     "name": "spec-gate-kit",
-    "version": "0.8.2"
+    "version": "0.8.3"
   },
   "schema_version": 2,
   "symlinks": {}

@@ -53,7 +53,8 @@ Modes
 ``install``
     Runs ``bash install.sh --target <mktemp -d> --select core,skills --apply``
     (cwd = kit root) and then checks the result the way a receiving project
-    would:
+    would; ``agents``/``agents-custom``/``skills-local`` are separate pack
+    smokes.
 
     * the default action is a read-only plan (exit 1, nothing written);
     * the target layout is ``plugins/``, ``bin/``, ``tools/gov/``, ``command/``,
@@ -189,7 +190,7 @@ DOCTRINE_SUFFIXES = frozenset({".md", ".mdx", ".txt", ".rst"})
 # ---------------------------------------------------------------------------
 
 USAGE = """Usage:
-    python3 <config>/tools/gov/check_portability.py {paths|config|install|agents}
+    python3 <config>/tools/gov/check_portability.py {paths|config|install|agents|skills}
     python3 <config>/tools/gov/check_portability.py <mode> --help
     python3 <config>/tools/gov/check_portability.py --help
 
@@ -206,8 +207,10 @@ Modes (all read-only; the kit itself is never modified):
            snapshots (external_directory hardening; agent bash maps).
   install  Install core+skills into a temp target with install.sh, verify the
            deployed tree, and check completeness + the canonical receipt.
-  agents   Validate the agents pack: explicit include list, required/forbidden
-           roles, prompt budget, and no machine-specific tokens.
+  agents   Validate built-in and custom agents packs: explicit includes,
+           custom-agent example, prompt budget, and no machine-specific tokens.
+  skills   Validate kit-specific skills and the optional local pack; reject
+           vendored OMOS bundled skills and machine-specific tokens.
 
 Exit status: 0 clean (or not applicable), 1 violation, 2 usage/environment error.
 """
@@ -271,8 +274,9 @@ INSTALL_HELP = """Mode install:
 
     * layout: plugins/, bin/**, tools/gov/, command/, templates/ and
       .spec-gate-kit/manifest.json (the installer is not shipped in targets);
-      selected optional packs add skills/** (skills) and
-      oh-my-opencode-slim/** (agents); the smoke selects core+skills;
+      optional packs add skills/** (skills and skills-local) and
+      oh-my-opencode-slim/** (agents and agents-custom); the smoke selects
+      core+skills;
     * `python3 <target>/tools/gov/kit.py verify --target <target>` exits 0;
     * the installed manifest loads through the kit's own validator (schema v1
       legacy and schema v2 are accepted; the writer is v2, kind=installed);
@@ -297,17 +301,34 @@ INSTALL_HELP = """Mode install:
 AGENTS_HELP = """Mode agents:
     python3 <config>/tools/gov/check_portability.py agents
 
-  Validates the shipped ``agents`` pack (contract ``agents-pack-sync-p0``):
+  Validates the built-in and custom ``agents`` packs:
 
-    * ``kit.json`` agents include is an explicit list, not ``*.md``;
-    * ``docs-writer_append.md`` is present, ``librarian_append.md`` is absent;
+    * ``agents`` contains exactly the five built-in appends;
+    * ``agents-custom`` contains exactly the five custom appends;
+    * the packs do not overlap and ``docs-writer`` is absent from default;
+    * ``custom-agents.example.json`` defines every custom agent and gives it
+      ``model`` or ``inheritModelFrom``;
     * every included file exists in ``config/oh-my-opencode-slim/``;
     * ``orchestrator_append.md`` is at most the hard prompt budget;
-    * no machine-specific tokens (author home, ``uv-ml-base``, legacy preset,
-      provider key names) appear in the installed appends.
+    * ``librarian_append.md`` is absent and no machine-specific tokens
+      (author home, ``uv-ml-base``, legacy preset, provider key names) appear.
 
   Model names, project-owned snapshots and the live ``AGENTS.md`` are not
   checked here; they are not installed by this pack.
+"""
+
+SKILLS_HELP = """Mode skills:
+    python3 <config>/tools/gov/check_portability.py skills
+
+  Validates the skill packs:
+
+    * ``config/skills`` contains exactly the four kit-specific skills
+      (communication, handoff, spec-gate, synthesis);
+    * ``config/skills-local`` contains the nine optional local skills;
+    * no OMOS bundled skill is vendored (it would shadow the current upstream
+      registration);
+    * every skill has ``SKILL.md`` and no machine-specific tokens;
+    * ``spec-gate`` does not hardcode the live spec-approve path.
 """
 
 MODE_USAGE = {
@@ -315,6 +336,7 @@ MODE_USAGE = {
     "config": CONFIG_HELP,
     "install": INSTALL_HELP,
     "agents": AGENTS_HELP,
+    "skills": SKILLS_HELP,
 }
 
 
@@ -912,19 +934,155 @@ def mode_install() -> int:
 
 AGENTS_DIR = CONFIG_DIR / "oh-my-opencode-slim"
 AGENTS_PROMPT_BUDGET = 6144
-AGENTS_REQUIRED = ("orchestrator_append.md", "docs-writer_append.md")
+AGENTS_BUILTIN = (
+    "orchestrator_append.md",
+    "explorer_append.md",
+    "oracle_append.md",
+    "fixer_append.md",
+    "council_append.md",
+)
+AGENTS_CUSTOM = (
+    "docs-writer_append.md",
+    "cpp-expert_append.md",
+    "python-expert_append.md",
+    "math-verifier_append.md",
+    "ml-expert_append.md",
+)
 AGENTS_FORBIDDEN_FILES = ("librarian_append.md",)
 AGENTS_FORBIDDEN_TOKENS = (
     "big-pickle",
     "uv-ml-base",
     "OPENROUTER_API_KEY",
     "~/ml_base",
-    "librarian_append",
+    "librarian",
+)
+CUSTOM_AGENTS_EXAMPLE = CONFIG_DIR / "templates" / "custom-agents.example.json"
+
+SKILLS_DIR = CONFIG_DIR / "skills"
+SKILLS_LOCAL_DIR = CONFIG_DIR / "skills-local"
+SKILLS_REQUIRED = ("communication", "handoff", "spec-gate", "synthesis")
+SKILLS_LOCAL_REQUIRED = (
+    "cpp-profiling",
+    "cpp-python-interop",
+    "cpp-sanitizers",
+    "ml-experiment",
+    "modern-cmake",
+    "notebook-verify",
+    "project-brief",
+    "scientific-python",
+    "sympy-verify",
+)
+SKILLS_BUNDLED = (
+    "ai-estimates",
+    "clonedeps",
+    "codemap",
+    "deanchor",
+    "deepwork",
+    "oh-my-opencode-slim",
+    "reflect",
+    "simplify",
+    "step-back",
+    "verification-planning",
+    "worktrees",
+)
+SKILLS_FORBIDDEN_TOKENS = (
+    "librarian",
+    "uv-ml-base",
+    "~/ml_base",
+    "big-pickle",
+    "opencode-go",
 )
 
 
+def _pack_include(kit: object, name: str) -> list[object] | None:
+    if not isinstance(kit, dict):
+        return None
+    packs = kit.get("packs")
+    pack = packs.get(name) if isinstance(packs, dict) else None
+    include = pack.get("include") if isinstance(pack, dict) else None
+    return include if isinstance(include, list) else None
+
+
+def _check_agent_pack(
+    label: str,
+    include: list[object] | None,
+    expected: tuple[str, ...],
+    problems: list[str],
+    *,
+    default: bool,
+) -> None:
+    if not include:
+        problems.append(f"kit.json: packs.{label}.include must be a non-empty list")
+        return
+    if "*.md" in include:
+        problems.append(f"kit.json: {label} include must be explicit, not '*.md'")
+    names = [name for name in include if isinstance(name, str)]
+    if len(names) != len(include):
+        problems.append(f"kit.json: {label} include has non-string entries")
+    missing = set(expected) - set(names)
+    extra = set(names) - set(expected)
+    for name in sorted(missing):
+        problems.append(f"kit.json: {label} include is missing {name}")
+    for name in sorted(extra):
+        problems.append(f"kit.json: {label} include has unexpected entry {name!r}")
+    for name in names:
+        if not name.endswith("_append.md"):
+            problems.append(f"kit.json: {label} include has non-append entry {name!r}")
+            continue
+        if "librarian" in name:
+            problems.append(f"kit.json: retired agent entry {name}")
+            continue
+        path = AGENTS_DIR / name
+        if not path.is_file():
+            problems.append(f"{path.relative_to(REPO_ROOT).as_posix()}: missing")
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            problems.append(f"{path.relative_to(REPO_ROOT).as_posix()}: unreadable: {exc}")
+            continue
+        for token in (FORBIDDEN_HOME, *AGENTS_FORBIDDEN_TOKENS):
+            if token and token in text:
+                problems.append(
+                    f"{path.relative_to(REPO_ROOT).as_posix()}: forbidden token {token!r}"
+                )
+        if default and "docs-writer" in text:
+            problems.append(
+                f"{path.relative_to(REPO_ROOT).as_posix()}: default pack references custom agent docs-writer"
+            )
+
+
+def _check_custom_example(problems: list[str]) -> None:
+    if not CUSTOM_AGENTS_EXAMPLE.is_file():
+        problems.append(
+            f"{CUSTOM_AGENTS_EXAMPLE.relative_to(REPO_ROOT).as_posix()}: missing"
+        )
+        return
+    doc = load_json(CUSTOM_AGENTS_EXAMPLE)
+    if not isinstance(doc, dict) or not isinstance(doc.get("agents"), dict):
+        problems.append(
+            f"{CUSTOM_AGENTS_EXAMPLE.relative_to(REPO_ROOT).as_posix()}: "
+            "expected a top-level agents object"
+        )
+        return
+    names = set(doc["agents"])
+    expected = {name.removesuffix("_append.md") for name in AGENTS_CUSTOM}
+    for name in sorted(expected - names):
+        problems.append(f"custom-agents.example.json: missing {name}")
+    for name in sorted(names - expected):
+        problems.append(f"custom-agents.example.json: unexpected {name}")
+    for name, node in doc["agents"].items():
+        if not isinstance(node, dict):
+            problems.append(f"custom-agents.example.json: agents.{name} is not an object")
+            continue
+        if "model" not in node and "inheritModelFrom" not in node:
+            problems.append(
+                f"custom-agents.example.json: agents.{name} needs model or inheritModelFrom"
+            )
+
+
 def mode_agents() -> int:
-    """Validate the shipped ``agents`` pack (contract agents-pack-sync-p0)."""
+    """Validate the built-in and custom ``agents`` packs."""
     kit_path = REPO_ROOT / "kit.json"
     if not kit_path.is_file():
         print("check_portability: agents: not applicable (kit.json is not shipped)")
@@ -934,38 +1092,14 @@ def mode_agents() -> int:
     if not isinstance(kit, dict):
         problems.append("kit.json: cannot read or parse")
     else:
-        packs = kit.get("packs")
-        agents = packs.get("agents") if isinstance(packs, dict) else None
-        include = agents.get("include") if isinstance(agents, dict) else None
-        if not isinstance(include, list) or not include:
-            problems.append("kit.json: packs.agents.include must be a non-empty list")
-        else:
-            if "*.md" in include:
-                problems.append("kit.json: agents include must be explicit, not '*.md'")
-            for name in AGENTS_REQUIRED:
-                if name not in include:
-                    problems.append(f"kit.json: agents include is missing {name}")
-            for name in include:
-                if not isinstance(name, str) or not name.endswith("_append.md"):
-                    problems.append(f"kit.json: agents include has non-append entry {name!r}")
-                    continue
-                if "librarian" in name:
-                    problems.append(f"kit.json: retired agent entry {name}")
-                    continue
-                path = AGENTS_DIR / name
-                if not path.is_file():
-                    problems.append(f"{path.relative_to(REPO_ROOT).as_posix()}: missing")
-                    continue
-                try:
-                    text = path.read_text(encoding="utf-8")
-                except (OSError, UnicodeDecodeError) as exc:
-                    problems.append(f"{path.relative_to(REPO_ROOT).as_posix()}: unreadable: {exc}")
-                    continue
-                for token in (FORBIDDEN_HOME, *AGENTS_FORBIDDEN_TOKENS):
-                    if token and token in text:
-                        problems.append(
-                            f"{path.relative_to(REPO_ROOT).as_posix()}: forbidden token {token!r}"
-                        )
+        builtin = _pack_include(kit, "agents")
+        custom = _pack_include(kit, "agents-custom")
+        _check_agent_pack("agents", builtin, AGENTS_BUILTIN, problems, default=True)
+        _check_agent_pack("agents-custom", custom, AGENTS_CUSTOM, problems, default=False)
+        if builtin and custom:
+            overlap = set(builtin) & set(custom)
+            for name in sorted(overlap):
+                problems.append(f"kit.json: {name!r} appears in both agents and agents-custom")
 
     for name in AGENTS_FORBIDDEN_FILES:
         path = AGENTS_DIR / name
@@ -980,15 +1114,98 @@ def mode_agents() -> int:
                 f"{orchestrator.relative_to(REPO_ROOT).as_posix()}: {size} bytes "
                 f"exceeds budget {AGENTS_PROMPT_BUDGET}"
             )
+    _check_custom_example(problems)
 
     for problem in problems:
         print(problem)
     if problems:
         print(f"check_portability: agents: FAIL ({len(problems)} violation(s))")
         return EXIT_VIOLATION
-    count = len(include) if isinstance(kit, dict) and isinstance(packs, dict) and isinstance(agents, dict) and isinstance(include, list) else 0
     size = orchestrator.stat().st_size if orchestrator.is_file() else 0
-    print(f"check_portability: agents: clean ({count} appends, orchestrator={size} bytes)")
+    print(
+        "check_portability: agents: clean "
+        f"({len(AGENTS_BUILTIN)} built-in + {len(AGENTS_CUSTOM)} custom appends, "
+        f"orchestrator={size} bytes)"
+    )
+    return EXIT_OK
+
+
+def _skill_dirs(path: Path) -> list[str]:
+    if not path.is_dir():
+        return []
+    return sorted(
+        child.name
+        for child in path.iterdir()
+        if child.is_dir() and not child.name.startswith(".")
+    )
+
+
+def _check_skill_tree(path: Path, expected: tuple[str, ...], label: str, problems: list[str]) -> None:
+    actual = _skill_dirs(path)
+    for name in sorted(set(expected) - set(actual)):
+        problems.append(f"{path.relative_to(REPO_ROOT).as_posix()}: missing skill {name}")
+    for name in sorted(set(actual) - set(expected)):
+        hint = " (OMOS bundled skill must not be vendored)" if name in SKILLS_BUNDLED else ""
+        problems.append(
+            f"{path.relative_to(REPO_ROOT).as_posix()}: unexpected skill {name}{hint}"
+        )
+    for name in actual:
+        skill = path / name / "SKILL.md"
+        if not skill.is_file():
+            problems.append(f"{skill.relative_to(REPO_ROOT).as_posix()}: missing")
+            continue
+        try:
+            text = skill.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            problems.append(f"{skill.relative_to(REPO_ROOT).as_posix()}: unreadable: {exc}")
+            continue
+        for token in (FORBIDDEN_HOME, *SKILLS_FORBIDDEN_TOKENS):
+            if token and token in text:
+                problems.append(
+                    f"{skill.relative_to(REPO_ROOT).as_posix()}: forbidden token {token!r}"
+                )
+        if label == "skills" and name == "spec-gate" and "~/.config/opencode/bin" in text:
+            problems.append(
+                f"{skill.relative_to(REPO_ROOT).as_posix()}: hardcodes the live spec-approve path"
+            )
+
+
+def mode_skills() -> int:
+    """Validate the kit-specific and optional local skill packs."""
+    kit_path = REPO_ROOT / "kit.json"
+    if not kit_path.is_file():
+        print("check_portability: skills: not applicable (kit.json is not shipped)")
+        return EXIT_OK
+    problems: list[str] = []
+    kit = load_json(kit_path)
+    if not isinstance(kit, dict):
+        problems.append("kit.json: cannot read or parse")
+    else:
+        packs = kit.get("packs")
+        for name, expected_source in (
+            ("skills", "config/skills"),
+            ("skills-local", "config/skills-local"),
+        ):
+            pack = packs.get(name) if isinstance(packs, dict) else None
+            source = pack.get("source") if isinstance(pack, dict) else None
+            if source != expected_source:
+                problems.append(f"kit.json: packs.{name}.source must be {expected_source!r}")
+    _check_skill_tree(SKILLS_DIR, SKILLS_REQUIRED, "skills", problems)
+    _check_skill_tree(SKILLS_LOCAL_DIR, SKILLS_LOCAL_REQUIRED, "skills-local", problems)
+    for name in SKILLS_BUNDLED:
+        if (SKILLS_DIR / name).exists():
+            problems.append(f"config/skills/{name}: OMOS bundled skill must not be vendored")
+
+    for problem in problems:
+        print(problem)
+    if problems:
+        print(f"check_portability: skills: FAIL ({len(problems)} violation(s))")
+        return EXIT_VIOLATION
+    print(
+        "check_portability: skills: clean "
+        f"({len(SKILLS_REQUIRED)} kit-specific + {len(SKILLS_LOCAL_REQUIRED)} local skills; "
+        "no OMOS bundled shadowing)"
+    )
     return EXIT_OK
 
 
@@ -1001,6 +1218,7 @@ MODES = {
     "config": mode_config,
     "install": mode_install,
     "agents": mode_agents,
+    "skills": mode_skills,
 }
 
 

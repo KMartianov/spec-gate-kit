@@ -27,8 +27,8 @@ For a complex answer, fill a private brief before writing:
 
 Write the user-facing text from that brief. Do not echo lane names, tool names,
 task statuses, or raw subagent reports. If prose is the deliverable, delegate to
-`@docs-writer` or continue the session that holds the material; never make a
-fresh agent rediscover it.
+a configured writing specialist when one exists; otherwise continue the session
+that holds the material. Never make a fresh agent rediscover it.
 
 ## Spec gate
 

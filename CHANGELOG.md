@@ -5,6 +5,35 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/);
 версионирование — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.8.3] — 2026-12-01
+
+External-OMOS alignment: the kit is now a thin integration layer over
+`oh-my-opencode-slim` 3.0.8, not a partial vendor.
+
+### Added
+- `agents-custom` optional pack for `docs-writer`, `cpp-expert`,
+  `python-expert`, `math-verifier`, `ml-expert`.
+- `templates/custom-agents.example.json` using
+  `inheritModelFrom: "orchestrator"`; custom appends are inert without it.
+- `skills-local` optional pack for project-brief, science, and C++ skills.
+- `check_portability.py skills` and expanded `test_kit_agents_pack.py`.
+- Installer warnings for `agents` without `skills`, custom appends without a
+  custom config, and a missing `AGENTS.md`; opt-in `--init-agents`.
+
+### Changed
+- Default `agents` is now exactly the five built-in appends:
+  orchestrator, explorer, oracle, fixer, council.
+- `orchestrator_append.md` no longer promises an unconfigured `@docs-writer`.
+- Local skills use the project Python env/kernel instead of `~/ml_base` and
+  `uv-ml-base`; `librarian` references use `explorer`.
+- `spec-gate` skill resolves `bin/spec-approve` from the config root, not the
+  live absolute path.
+
+### Removed
+- Vendored copies of OMOS bundled skills: `clonedeps`, `codemap`, `deepwork`,
+  `oh-my-opencode-slim`, `reflect`, `simplify`, `verification-planning`,
+  `worktrees`; they shadowed current upstream registrations.
+
 ## [0.8.2] — 2026-11-30
 
 Agents-pack release: the optional `agents` pack is now explicit, portable, and

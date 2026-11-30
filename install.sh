@@ -6,7 +6,7 @@
 #
 # Usage:
 #   bash install.sh --target DIR [--inspect|--json]
-#   bash install.sh --target DIR --apply [--select core,skills] [--backup]
+#   bash install.sh --target DIR --apply [--select core,skills] [--backup] [--init-agents]
 #   bash install.sh --target DIR --verify
 #   bash install.sh --target DIR --adopt [--replace PATH|--keep-local PATH|--manage PATH]
 #   bash install.sh --help
@@ -26,7 +26,7 @@ spec-gate-kit installer (managed supply)
 
 Usage:
   bash install.sh --target DIR [--inspect|--json]
-  bash install.sh --target DIR --apply [--select core,skills] [--backup]
+  bash install.sh --target DIR --apply [--select core,skills] [--backup] [--init-agents]
   bash install.sh --target DIR --verify
   bash install.sh --target DIR --adopt [--replace PATH|--keep-local PATH|--manage PATH]
   bash install.sh --help
@@ -47,6 +47,8 @@ Options:
                           on a local override it drops the override and writes the kit
   --keep-local PATH       stop managing one path and record it as a local override
   --backup                keep <path>.bak before overwriting (only with --replace/--manage)
+  --init-agents           with --apply, create AGENTS.md from templates/AGENTS.snippet.md
+                          only when the target has no AGENTS.md; never overwrite
   --prune                 move removed managed files to .spec-gate-kit/trash/
   --strict                report extra files under managed roots as errors
   --json                  machine-readable output (apply emits one {plan,result} object)
@@ -107,6 +109,8 @@ TARGET=""
 SOURCE_ROOT="$ROOT"
 MANIFEST=""
 MANIFEST_EXPLICIT=0
+INIT_AGENTS=0
+SELECT=""
 EXTRA=()
 
 need_value() {
@@ -133,9 +137,11 @@ while [ "$#" -gt 0 ]; do
     --json)
       EXTRA+=("--json"); shift ;;
     --select)
-      need_value "$@"; EXTRA+=("--select" "$2"); shift 2 ;;
+      need_value "$@"; SELECT="$2"; EXTRA+=("--select" "$2"); shift 2 ;;
     --select=*)
-      EXTRA+=("--select" "${1#*=}"); shift ;;
+      SELECT="${1#*=}"; EXTRA+=("--select" "${1#*=}"); shift ;;
+    --init-agents)
+      INIT_AGENTS=1; shift ;;
     --manage)
       need_value "$@"; EXTRA+=("--manage" "$2"); shift 2 ;;
     --manage=*)
@@ -169,6 +175,38 @@ if [ -z "$TARGET" ]; then
   echo "install.sh: error: --target DIR is required" >&2
   usage >&2
   exit 2
+fi
+
+if [ -n "$SELECT" ]; then
+  case ",$SELECT," in
+    *",agents,"*)
+      case ",$SELECT," in
+        *",skills,"*) ;;
+        *) echo "install.sh: warning: agents requires the skills pack; add 'skills' to --select" >&2 ;;
+      esac
+      ;;
+  esac
+  case ",$SELECT," in
+    *",agents-custom,"*)
+      echo "install.sh: warning: agents-custom appends are inert until custom agents are defined in project-owned oh-my-opencode-slim.json (see templates/custom-agents.example.json)" >&2
+      ;;
+  esac
+fi
+
+if [ "$INIT_AGENTS" -eq 1 ]; then
+  if [ "$ACTION" != "apply" ]; then
+    echo "install.sh: error: --init-agents requires --apply" >&2
+    exit 2
+  fi
+  mkdir -p "$TARGET"
+  if [ -f "$TARGET/AGENTS.md" ]; then
+    echo "install.sh: warning: $TARGET/AGENTS.md exists; not overwriting" >&2
+  else
+    cp "$ROOT/config/templates/AGENTS.snippet.md" "$TARGET/AGENTS.md"
+    echo "install.sh: created $TARGET/AGENTS.md from templates/AGENTS.snippet.md" >&2
+  fi
+elif [ "$ACTION" = "apply" ] && [ ! -f "$TARGET/AGENTS.md" ]; then
+  echo "install.sh: warning: $TARGET/AGENTS.md is missing; merge templates/AGENTS.snippet.md before relying on spec-gate/compute rules" >&2
 fi
 
 # `verify` defaults to the installed manifest inside the target. Only an

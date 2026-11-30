@@ -45,6 +45,11 @@ jobs:
       - name: Pre-approval consensus lint (read-only)
         run: python3 config/bin/spec-preflight --quiet
 
+      - name: Agents and skills packs
+        run: |
+          python3 config/tools/gov/check_portability.py agents
+          python3 config/tools/gov/check_portability.py skills
+
       - name: Installer managed-supply verification (temp target)
         run: python3 config/tools/gov/check_portability.py install
 
@@ -57,3 +62,10 @@ jobs:
           test "$plan_rc" -eq 1
           bash install.sh --target "$RUNNER_TEMP/kit-target" --apply
           bash install.sh --target "$RUNNER_TEMP/kit-target" --verify
+
+      - name: Agents pack smoke (built-in + custom)
+        run: |
+          bash install.sh --target "$RUNNER_TEMP/agents-target" --apply --select core,skills,agents
+          bash install.sh --target "$RUNNER_TEMP/agents-target" --verify
+          bash install.sh --target "$RUNNER_TEMP/agents-custom-target" --apply --select core,skills,agents-custom
+          bash install.sh --target "$RUNNER_TEMP/agents-custom-target" --verify

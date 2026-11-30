@@ -9,7 +9,7 @@ description: Sound CV/ML/DL experiment methodology — leakage-free train/val/te
 
 Most ML failures are methodological, not code-level: leakage, no baseline, wrong metric, irreproducible seeds, or training on a laptop that can't train. This skill enforces the process: design splits and metrics before writing a model, prove a baseline, keep every run deterministic and logged, and emit **cluster-ready scripts** — heavy compute never runs locally.
 
-**Hard constraint:** this is a laptop (python in `~/ml_base/.venv`, torch 2.13.0+cu130 with CUDA — but no GPU guarantees). Never run training, large-data, or GPU jobs here. Local work is: smoke tests (1–3 steps, tiny synthetic batches), pipeline unit checks, and script writing. Full runs happen on the cluster via SLURM/sbatch by the user.
+**Hard constraint:** this is a laptop (use the project Python environment declared in `ARCH.md`/`AGENTS.md`; fallback `python3`; no GPU guarantees). Never run training, large-data, or GPU jobs here. Local work is: smoke tests (1–3 steps, tiny synthetic batches), pipeline unit checks, and script writing. Full runs happen on the cluster via SLURM/sbatch by the user.
 
 ## When to Use
 
@@ -131,15 +131,15 @@ with open(runs/run_id/metrics.jsonl, "a") as f:
 
 - Every column of `config.yaml` is captured at run start, printed to stdout, and saved with the checkpoint — never rely on memory for what a run did.
 - Checkpoint on best val metric (and periodically); include optimizer/scheduler state + seed for exact resume; keep `--resume run_id` support.
-- Lightweight optional remote: `mlflow`/`wandb` can be added per-user with `uv pip install --python ~/ml_base/.venv/bin/python wandb` — but file-based logging must keep working regardless.
+- Lightweight optional remote: `mlflow`/`wandb` can be added per-user with `python -m pip install wandb` in the project environment — but file-based logging must keep working regardless.
 
 ## 9. Reproducible environment pinning
 
 ```bash
-uv pip freeze --python ~/ml_base/.venv/bin/python > requirements.lock.txt
+python -m pip freeze > requirements.lock.txt
 ```
 
-Pin the interpreter (`~/ml_base/.venv/bin/python`, 3.12.12) and torch build (`2.13.0+cu130`) in the repo docs; note in the run log. Cluster runs should use the same env or a container built from the lock file.
+Pin the interpreter (the project `.venv/bin/python`, e.g. Python 3.12) and torch build in the repo docs; note in the run log. Cluster runs should use the same env or a container built from the lock file.
 
 ## 10. Cluster-ready script outline (write it; the user runs it)
 
@@ -147,7 +147,7 @@ Pin the interpreter (`~/ml_base/.venv/bin/python`, 3.12.12) and torch build (`2.
 
 ```bash
 # local smoke test (the ONLY thing run on the laptop):
-~/ml_base/.venv/bin/python train.py --config configs/smoke.yaml
+python train.py --config configs/smoke.yaml
 # full run (user executes on the cluster):
 sbatch run_train.sbatch --config configs/exp1.yaml
 ```
@@ -162,7 +162,7 @@ sbatch run_train.sbatch --config configs/exp1.yaml
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=32G
 #SBATCH --time=12:00:00
-source ~/ml_base/.venv/bin/activate
+source .venv/bin/activate  # or the project env declared in ARCH.md/AGENTS.md
 python train.py --config configs/exp1.yaml --seed 42
 ```
 
