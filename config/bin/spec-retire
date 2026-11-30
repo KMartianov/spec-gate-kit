@@ -25,7 +25,18 @@ an agent from a human.  The doctrine is encoded in the refusals --
   ``--force`` included: an untrustworthy block is a structural error, not
   unfinished work (spec §3.8);
 * ``Retention: task`` (header, else ``ARCH.md`` ``kit-policy``, else ``task``);
-* a linked worktree (``.git`` is a file) needs the explicit ``--in-lane``.
+* a genuine linked worktree (``spec_scope.is_linked_worktree``: the git dir
+  differs from the common dir) needs the explicit ``--in-lane``; the message
+  names the project's **main** checkout (``common_root`` plus the subpath inside
+  the worktree).  A submodule or a ``--separate-git-dir`` checkout is not a
+  linked worktree, so it needs no flag; ``--in-lane`` in the main checkout is a
+  misuse and is refused before the state is even derived.
+
+Retire policy (worktree-lanes-p0 §3.7): normal completion retires on **main
+after the lane is merged**; ``--in-lane`` is for a lane-only spike/abandonment
+and is branch-local -- merging that branch moves the archive to main.  The
+archive target is ``<project_root>/.slim/spec/archive/<slug>.md``, i.e. a
+subproject lane archives inside ``<lane>/sub/proj``, never at the lane top.
 
 Under the default ``hybrid`` model a contract stays ``DONE`` after its
 ``verify/**`` evidence (or an unrelated commit) is committed: ancestry plus an
@@ -85,7 +96,11 @@ Refusals (exit 2, nothing written):
   * the derived state is INVALID (a broken 'dod' block; --force cannot override);
   * the derived state is not DONE (``--done`` does not bypass this);
   * effective retention is ``standing`` (header, else ARCH.md kit-policy);
-  * ``<root>/.git`` is a file (linked worktree) without ``--in-lane``;
+  * a genuine linked worktree without ``--in-lane`` (the message names the main
+    project root; retire the merged contract on main instead);
+  * ``--in-lane`` in the main checkout / a submodule / --separate-git-dir (the
+    flag names a linked worktree, and there is none) -- checked before the
+    state, so the message is about the flag, never an unrelated state;
   * ``archive/<slug>.md`` already exists (never overwrite);
   * ``--done`` and ``--force`` together (mutually exclusive).
 
@@ -95,7 +110,10 @@ Flags:
                     default hybrid, committing verify/** does not stale it)
   --force           human-only override: allows non-DONE and ``standing``
                     (mutually exclusive with --done)
-  --in-lane         allow retiring inside a linked worktree (``.git`` is a file)
+  --in-lane         allow retiring inside a genuine linked worktree (the git dir
+                    differs from the common dir). Branch-local: normal
+                    completion retires on main after merge; use this only for a
+                    lane-only spike/abandonment. Refused in the main checkout
   --dry-run         print state/retention/from/to/deny and write nothing
   --json            print one object {slug,state,freshness,retention,from,to,moved,deny}
   --approvals-dir PATH
@@ -145,6 +163,61 @@ def resolve_target(arg: str) -> Path:
 def resolve_approvals_dir(opt: str | None) -> Path:
     """One resolver shared with every other reader (spec §3.8)."""
     return spec_scope.approvals_dir_from(Path(opt) if opt is not None else None)
+
+
+def main_project_root(root: Path) -> Path | None:
+    """The main checkout's path of this project (``common_root`` + subpath).
+
+    ``git worktree list --porcelain`` lists the main worktree first; the project
+    root inside it is that top plus ``rel(root, worktree top)``, so the message
+    names ``<main>/sub/proj`` rather than the lane worktree top
+    (worktree-lanes-p0 §3.7).  ``None`` when git is unavailable.
+    """
+    tops = spec_scope.git_worktrees(root)
+    top = spec_scope.git_top_level(root)
+    if not tops or top is None:
+        return None
+    try:
+        rel = os.path.relpath(root, top)
+    except (OSError, ValueError):
+        return None
+    if rel == os.curdir:
+        return tops[0]
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep) or os.path.isabs(rel):
+        return None
+    return tops[0] / rel
+
+
+def lane_refusal(root: Path, opts: dict) -> str | None:
+    """The ``--in-lane`` / linked-worktree rule, checked before any state.
+
+    ``--in-lane`` in the main checkout (or a submodule/``--separate-git-dir``,
+    where ``is_linked_worktree`` is false) is a misuse, never silently ignored;
+    a genuine linked worktree without the flag is refused with the main project
+    root to retire on instead (worktree-lanes-p0 §3.7).
+    """
+    linked = spec_scope.is_linked_worktree(root)
+    main_root = main_project_root(root)
+    if opts["in_lane"] and not linked:
+        if main_root is None:
+            where = "not inside a git worktree"
+        elif main_root == root:
+            where = "the main checkout"
+        else:
+            where = f"the main checkout at {main_root}"
+        return (
+            f"--in-lane names a linked worktree, but {root} is not one (it is "
+            f"{where}); retire the merged contract on main without --in-lane "
+            "(nothing written)"
+        )
+    if linked and not opts["in_lane"]:
+        target = f"the main project root {main_root}" if main_root else "main"
+        return (
+            f"{root} is a linked worktree; pass --in-lane to retire a contract in "
+            f"a lane, or retire it on {target} after the lane is merged "
+            "(normal completion retires on main; nothing written)"
+        )
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -272,15 +345,6 @@ def refusal_for(
         return (
             f"{spec.name}: Retention: standing; retiring a standing contract is a "
             "human decision (--force is human-only)",
-            state_name,
-            retention,
-            freshness,
-        )
-
-    if (root / ".git").is_file() and not opts["in_lane"]:
-        return (
-            f"{root} is a linked worktree (.git is a file); pass --in-lane to "
-            "retire a contract in a lane",
             state_name,
             retention,
             freshness,
@@ -455,6 +519,13 @@ def _main(argv: list[str]) -> int:
             2,
         )
     root = root.resolve()
+
+    # The lane rule is a flag/identity rule, not a state rule: checking it first
+    # means the message names --in-lane (or its absence), never an unrelated
+    # DONE/retention verdict (worktree-lanes-p0 §3.7).
+    refusal = lane_refusal(root, opts)
+    if refusal is not None:
+        die(refusal, 2)
 
     try:
         payload = hit.read_bytes()

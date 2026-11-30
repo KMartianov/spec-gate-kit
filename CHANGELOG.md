@@ -5,6 +5,81 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/);
 версионирование — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.7.0] — 2026-11-30
+
+Worktree-lanes release: approvals become repository-scoped and content-addressed,
+main and linked worktrees share one project store, and lane identity is visible to
+status/retire. Freshness (0.5.0) and managed-supply schema (0.6.0) are unchanged.
+
+### Added
+- **Repo-scoped approvals:** `<approvals>/<repo_key>/`, with
+  $\operatorname{repoKey}(r) = \operatorname{SHA256}\bigl(\operatorname{realpath}(\operatorname{gitCommonDir}(r)) \;\|\; \texttt{0x00} \;\|\; \operatorname{rel}(r,\operatorname{gitTopLevel}(r))\bigr)[:16]$
+  (`.` → `""`, `root_hash` fallback).
+  Main and every lane of the same project share it; gated subprojects and clones
+  do not.
+- **Portable, content-addressed records:** new records write root-relative
+  `spec` and `<sha256(rel_spec)[:16]>-<sha256(bytes)[:16]>-<slug>.json`; legacy
+  root-key records stay readable (repo-key wins). A normal approval deletes only
+  the same spec+digest in the repo-key store — other versions and legacy records
+  remain.
+- **Migration:** human-only `spec-approve --migrate-approvals` copies the
+  current project root's legacy records into repo-key, preserving `approved_at`
+  and additive fields; idempotent and readback-verified; `--prune-legacy`
+  removes only the migrated source. Stale legacy records are kept, not migrated.
+- **Revoke:** `spec-revoke` matches project-relative across the repo-key store
+  and every reachable legacy store, cleans empty legacy directories, and warns
+  about multiple stores/linked worktrees.
+- **`spec-status` lane fields:** `worktree.kind/linked/branch/common_root/
+  worktree_top/project_root/main_project_root`, `store=repo|legacy|both|none`,
+  `orphans.other_worktree`, `lane`, `policy: lane=none|worktree|invalid` and
+  `lane_error`; `--brief` prints lane/policy and `other-worktree=K`.
+- **`spec-retire --in-lane`:** uses `is_linked_worktree` (common dir != git dir),
+  not a `.git`-file heuristic; archive is
+  `<project_root>/.slim/spec/archive/`; subproject lanes archive under their
+  project path.
+- **Plugin fail-closed lane root:** at a `.git` boundary `findRoot` returns a
+  linked worktree even without `.slim/spec`, so code is blocked `no-approval`;
+  a top-level `.slim/spec/**` stays writable (a subproject lane's zone is
+  `<lane>/<rel>/.slim/spec/**`; if that nested dir is absent the lane is not
+  tool-fixable — recreate it or use bash/human); submodules/
+  `--separate-git-dir` keep the boundary.
+- **Lane policy/skill:** lazy `ARCH.md` `lane.mode=none|worktree` (legacy
+  `mode: branch` alias), `path`/`branch` validation, worktrees skill migration
+  precondition, `git check-ignore`/`check-ref-format`, one contract per lane,
+  merge-time `docs-lint`, migrate/prune before removal, no automatic Git mutation.
+- **`spec-new`:** adds `.slim/worktrees/` and `.slim/worktrees.json` to the
+  labeled ignore block (idempotent; custom `.gitignore` preserved).
+
+### Changed
+- Approval reads scan repo-key first and legacy root-key second; writes go to
+  repo-key. `--list` reports `store=repo|legacy|both|none`; normal approval no
+  longer removes a legacy store or another byte version.
+- `spec-status` computes worktree identity/lane policy once per invocation;
+  `orphans` gains `other_worktree`; `--brief` prints the lane identity and policy.
+- `spec-retire` refuses a linked worktree without `--in-lane` (naming the main
+  project root), refuses `--in-lane` in main before state, and treats
+  submodules/`--separate-git-dir` as not linked.
+- Worktrees skill uses configured `lane.path`/`lane.branch` (default
+  `spec/{slug}`), not hardcoded `omos/<slug>`; migration and cleanup are explicit
+  preconditions.
+- `VERSION`/README/AGENTS/orchestrator/CHANGELOG are `0.7.0`; the manifest is
+  expected to be rebuilt after the shipped changes.
+
+### Deferred
+- **Namespaced evidence** (`verify/<slug>/<id>.json`) — flat `verify/<id>.json`
+  remains; one contract per lane and unique ids are the current policy.
+- **Cross-lane same-id merge collision** — two lanes can introduce one DoD id
+  before merge; `docs-lint` on merged main is mandatory, resolution is rename +
+  re-run, never delete evidence.
+- **Removed-lane legacy** — a lane removed before migrate/prune leaves an
+  unreachable legacy store; cleanup must happen while the lane exists.
+- **`spec-lane` CLI / automatic `git worktree add/remove/merge`** — deliberately
+  not added; the worktrees skill + human confirmation own Git mutations.
+- **Lane path/preflight follow-ups** and **optflow-seg install/precedence** —
+  kit is not installed into `optflow-seg`; advisor rules stay authoritative.
+- Supply debt from 0.6.0 (file↔dir, lockfile, Napalm adapter, `--empty-trash`,
+  concurrency, case-insensitive paths) remains.
+
 ## [0.6.0] — 2026-11-30
 
 Managed-supply release: schema v2 payload-only manifests, selection from the

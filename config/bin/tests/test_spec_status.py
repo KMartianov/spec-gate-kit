@@ -431,7 +431,14 @@ def test_done_when_all_checks_pass(tmp_path: Path) -> None:
 
     assert report["state"] == "DONE"
     assert all(check["passing"] for check in report["checks"])
-    assert report["worktree"] == {"head": head, "dirty": False}
+    assert report["worktree"]["head"] == head
+    assert report["worktree"]["dirty"] is False
+    assert report["worktree"]["kind"] == "main"
+    assert report["worktree"]["linked"] is False
+    assert report["worktree"]["project_root"] == str(root)
+    assert report["worktree"]["worktree_top"] == str(root)
+    assert report["worktree"]["common_root"] == str(root)
+    assert report["worktree"]["main_project_root"] == str(root)
     assert report["freshness"] == "hybrid"
     for check in report["checks"]:
         assert check["stale"] is False and check["stale_reason"] == []
@@ -730,7 +737,12 @@ def test_default_output_and_existing_json_keys_unchanged(tmp_path: Path) -> None
     assert report["retention"] == "task"
     assert report["flags"] == []
     assert report["freshness"] == "hybrid"
-    assert report["orphans"] == {"evidence": [], "approvals": [], "retired": []}
+    assert report["orphans"] == {
+        "evidence": [],
+        "approvals": [],
+        "retired": [],
+        "other_worktree": [],
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -767,7 +779,9 @@ def test_brief_portfolio_view(tmp_path: Path) -> None:
     assert "beta  SPEC_DESIGN  approval=—  checks=0/2  flags=—  retention=task" in lines
     assert "index: ROADMAP.md (not a contract)" in lines
     assert "undeclared: notes.md (no status line)" in lines
-    assert "orphans: evidence=0 approval=0 retired=0" in lines
+    assert "lane   : main" in lines
+    assert "policy : lane=none" in lines
+    assert "orphans: evidence=0 approval=0 retired=0 other-worktree=0" in lines
 
 
 def test_brief_without_contracts(tmp_path: Path) -> None:
@@ -1038,7 +1052,12 @@ def test_non_contract_report_has_additive_keys(tmp_path: Path) -> None:
     assert report["freshness"] == "hybrid"  # additive: the model of the project
     assert report["retention"] is None
     assert report["flags"] == []
-    assert set(report["orphans"]) == {"evidence", "approvals", "retired"}
+    assert set(report["orphans"]) == {
+        "evidence",
+        "approvals",
+        "retired",
+        "other_worktree",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1356,3 +1375,206 @@ def test_state_matrix_is_unchanged_for_valid_contracts(tmp_path: Path) -> None:
     for report in payload:
         assert {"archived", "errors"} <= set(report)
         assert report["errors"] == []
+
+
+# ---------------------------------------------------------------------------
+# Lane identity, approval store and lane policy (worktree-lanes-p0 §3.6)
+# ---------------------------------------------------------------------------
+
+
+def branch_of(root: Path) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--abbrev-ref", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=GIT_ENV,
+    )
+    return result.stdout.strip()
+
+
+def add_lane(root: Path, path: Path, branch: str = "lane/one") -> Path:
+    git(root, "worktree", "add", "-q", "-b", branch, str(path))
+    return path
+
+
+def write_store_record(
+    store: Path,
+    root: Path,
+    spec: Path,
+    *,
+    recorded_spec: str,
+    digest: str | None = None,
+) -> Path:
+    """A hand-crafted record in one explicit store directory."""
+    store.mkdir(parents=True, exist_ok=True)
+    record = {
+        "root": str(Path(root).resolve()),
+        "spec": recorded_spec,
+        "spec_sha256": digest if digest is not None else sha_file(spec),
+        "task": Path(spec).stem,
+        "approved_by": "human",
+        "approved_at": STAMP,
+    }
+    path = store / f"{Path(spec).stem}.json"
+    path.write_text(
+        json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return path
+
+
+def test_worktree_identity_of_the_main_checkout(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+
+    report = report_of(run(root, home, "--spec", "alpha", "--json"))
+
+    identity = report["worktree"]
+    assert identity["kind"] == "main"
+    assert identity["linked"] is False
+    assert identity["branch"] == branch_of(root)
+    assert identity["common_root"] == str(root)
+    assert identity["worktree_top"] == str(root)
+    assert identity["project_root"] == str(root)
+    assert identity["main_project_root"] == str(root)
+    assert identity["dirty"] is False
+
+
+def test_worktree_identity_of_a_non_git_root_is_unknown(tmp_path: Path) -> None:
+    root = tmp_path / "plain"
+    write_spec(root, "alpha")
+    home = tmp_path / "home"
+
+    report = report_of(run(root, home, "--spec", "alpha", "--json"))
+
+    identity = report["worktree"]
+    assert identity["kind"] == "unknown"
+    assert identity["linked"] is False
+    assert identity["branch"] is None
+    assert identity["common_root"] is None
+    assert identity["worktree_top"] is None
+    assert identity["main_project_root"] is None
+    assert identity["project_root"] == str(root)
+
+
+def test_lane_identity_and_other_worktree_bucket(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+    lane = add_lane(root, tmp_path / "lane")
+    lane_spec = write_spec(lane, "lane-only", status="approved")
+    record = write_store_record(
+        approvals_root(home) / spec_scope.repo_key(lane),
+        lane,
+        lane_spec,
+        recorded_spec=".slim/spec/lane-only.md",
+    )
+
+    # From main the record is not an orphan: the spec lives in the lane.
+    main_report = report_of(run(root, home, "--spec", "alpha", "--json"))
+    assert main_report["orphans"]["other_worktree"] == [str(record)]
+    assert main_report["orphans"]["approvals"] == []
+    assert main_report["worktree"]["kind"] == "main"
+    main_brief = run(root, home, "--brief")
+    assert main_brief.returncode == 0, main_brief.stderr
+    assert "lane   : main" in main_brief.stdout
+    assert "orphans: evidence=0 approval=0 retired=0 other-worktree=1" in main_brief.stdout
+
+    # From the lane the same record is a valid, shared approval.
+    lane_report = report_of(run(lane, home, "--spec", "lane-only", "--json"))
+    assert lane_report["state"] == "APPROVED"
+    assert lane_report["approval_record"] == str(record)
+    assert lane_report["store"] == "repo"
+    assert lane_report["worktree"]["kind"] == "linked"
+    assert lane_report["worktree"]["linked"] is True
+    assert lane_report["worktree"]["worktree_top"] == str(lane)
+    assert lane_report["worktree"]["project_root"] == str(lane)
+    assert lane_report["worktree"]["main_project_root"] == str(root)
+    assert lane_report["worktree"]["common_root"] == str(root)
+    assert lane_report["orphans"]["other_worktree"] == []
+    lane_brief = run(lane, home, "--brief")
+    assert lane_brief.returncode == 0, lane_brief.stderr
+    assert "lane   : linked" in lane_brief.stdout
+
+
+def test_subproject_lane_identity_names_the_main_project_root(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    sub = root / "sub" / "proj"
+    write_spec(sub, "alpha")
+    commit_all(root)
+    lane = add_lane(root, tmp_path / "lane")
+    home = tmp_path / "home"
+
+    report = report_of(run(lane / "sub" / "proj", home, "--spec", "alpha", "--json"))
+
+    identity = report["worktree"]
+    assert identity["kind"] == "linked"
+    assert identity["worktree_top"] == str(lane)
+    assert identity["project_root"] == str((lane / "sub" / "proj").resolve())
+    assert identity["main_project_root"] == str((root / "sub" / "proj").resolve())
+
+
+def test_brief_reports_the_lane_policy_and_an_invalid_one_never_aborts(
+    tmp_path: Path,
+) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+    (root / "ARCH.md").write_text(
+        '```kit-policy\n{"lane": {"mode": "worktree"}}\n```\n', encoding="utf-8"
+    )
+
+    enabled = run(root, home, "--brief")
+
+    assert enabled.returncode == 0, enabled.stderr
+    assert "policy : lane=worktree" in enabled.stdout
+    assert "lane   : main" in enabled.stdout
+
+    (root / "ARCH.md").write_text(
+        '```kit-policy\n{"lane": {"mode": "parallel"}}\n```\n', encoding="utf-8"
+    )
+    broken = run(root, home, "--brief")
+
+    assert broken.returncode == 0, broken.stderr  # never bricks the report
+    assert "policy : lane=invalid" in broken.stdout
+    assert "lane_error: " in broken.stdout
+    assert "lane.mode" in broken.stdout
+    assert "alpha  SPEC_DESIGN" in broken.stdout
+    report = report_of(run(root, home, "--spec", "alpha", "--json"))
+    assert report["lane"]["mode"] == "invalid"
+    assert "lane.mode" in report["lane_error"]
+
+
+def test_approval_store_label_repo_legacy_both_none(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+    spec = root / ".slim" / "spec" / "alpha.md"
+    base = approvals_root(home)
+    repo_dir = base / spec_scope.repo_key(root)
+    legacy_dir = base / spec_scope.root_hash(root)
+
+    none = report_of(run(root, home, "--spec", "alpha", "--json"))
+    assert none["store"] == "none"
+    assert none["approval_store"] == str(repo_dir)
+    assert none["state"] == "SPEC_DESIGN"
+
+    repo_record = write_store_record(
+        repo_dir, root, spec, recorded_spec=".slim/spec/alpha.md"
+    )
+    repo = report_of(run(root, home, "--spec", "alpha", "--json"))
+    assert repo["store"] == "repo"
+    assert repo["approval_store"] == str(repo_dir)
+    assert repo["approval_record"] == str(repo_record)
+    assert repo["state"] == "APPROVED"
+
+    legacy_record = write_store_record(
+        legacy_dir, root, spec, recorded_spec=str(spec.resolve())
+    )
+    both = report_of(run(root, home, "--spec", "alpha", "--json"))
+    assert both["store"] == "both"
+    assert both["state"] == "APPROVED"
+
+    repo_record.unlink()
+    legacy = report_of(run(root, home, "--spec", "alpha", "--json"))
+    assert legacy["store"] == "legacy"
+    assert legacy["approval_store"] == str(legacy_dir)
+    assert legacy["approval_record"] == str(legacy_record)
+    assert legacy["state"] == "APPROVED"

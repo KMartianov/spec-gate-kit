@@ -1083,3 +1083,375 @@ test("40. a symlinked config/data root cannot smuggle writes past the trust anch
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+// --- worktree lanes (spec worktree-lanes-p0 §3.1/§3.5) ----------------------
+//
+// Real temp git repositories: identity helpers, repo-scoped approval stores and
+// fail-closed lane detection are exercised against actual `git worktree`,
+// submodule and `--separate-git-dir` layouts. All fixtures live under BASE and
+// all approval records under the redirected (fake) HOME.
+
+const GIT_SCRUB = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]
+
+/** Run git hermetically: scrubbed discovery env, fixed dates, local identity. */
+function gitRun(cwd: string, args: string[]): string {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z",
+    GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z",
+  }
+  for (const key of GIT_SCRUB) delete env[key]
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim()
+}
+
+function initGitRepo(dir: string): string {
+  mkdirSync(dir, { recursive: true })
+  gitRun(dir, ["init", "-q", "-b", "main"])
+  gitRun(dir, ["config", "user.email", "spec-gate@example.com"])
+  gitRun(dir, ["config", "user.name", "Spec Gate Tests"])
+  gitRun(dir, ["config", "commit.gpgsign", "false"])
+  writeFileSync(path.join(dir, "README.md"), "# fixture\n", "utf8")
+  gitRun(dir, ["add", "."])
+  gitRun(dir, ["commit", "-q", "-m", "init"])
+  return dir
+}
+
+function commitAll(dir: string, message: string): void {
+  gitRun(dir, ["add", "-A"])
+  gitRun(dir, ["commit", "-q", "-m", message])
+}
+
+test("41. repoKey: main and lane agree; clone and subprojects differ; non-git falls back", () => {
+  const repo = initGitRepo(path.join(BASE, "lanes-repo"))
+  const lane = path.join(BASE, "lanes-repo-lane")
+  gitRun(repo, ["worktree", "add", "-q", "-b", "lane-a", lane])
+
+  const realRepo = realpathSync(repo)
+  assert.equal(__test.gitTopLevel(repo), realRepo)
+  assert.equal(__test.gitTopLevel(lane), realpathSync(lane))
+  assert.equal(__test.gitCommonDir(repo), path.join(realRepo, ".git"))
+  assert.equal(__test.gitCommonDir(lane), path.join(realRepo, ".git"))
+  assert.notEqual(__test.gitDir(repo), __test.gitDir(lane))
+
+  // Main and lane of the same project share one repo key...
+  assert.equal(__test.repoKey(repo), __test.repoKey(lane))
+  // ...computed by the documented formula (root at the top: rel = "").
+  const expected = createHash("sha256")
+    .update(path.join(realRepo, ".git") + "\u0000")
+    .digest("hex")
+    .slice(0, 16)
+  assert.equal(__test.repoKey(repo), expected)
+
+  // A clone has its own common dir -> a different key.
+  const clone = path.join(BASE, "lanes-clone")
+  gitRun(BASE, ["clone", "-q", repo, clone])
+  assert.notEqual(__test.repoKey(clone), __test.repoKey(repo))
+
+  // Two gated subprojects of one repository differ; main and lane of the same
+  // subproject agree (the project subpath is part of the key).
+  for (const sub of ["sub-a", "sub-b"]) {
+    mkdirSync(path.join(repo, sub, ".slim", "spec"), { recursive: true })
+    writeFileSync(path.join(repo, sub, ".slim", "spec", "task.md"), fixtureSpec(), "utf8")
+  }
+  commitAll(repo, "subprojects")
+  const subA = path.join(repo, "sub-a")
+  const subB = path.join(repo, "sub-b")
+  assert.notEqual(__test.repoKey(subA), __test.repoKey(subB))
+  assert.notEqual(__test.repoKey(subA), __test.repoKey(repo))
+
+  // The lane predates that commit; the directory alone is enough for identity.
+  const laneSubA = path.join(lane, "sub-a")
+  mkdirSync(laneSubA, { recursive: true })
+  assert.equal(__test.repoKey(subA), __test.repoKey(laneSubA))
+
+  // Non-git: fallback to the legacy root hash.
+  const plain = path.join(BASE, "lanes-plain")
+  mkdirSync(plain, { recursive: true })
+  assert.equal(__test.gitCommonDir(plain), null)
+  assert.equal(__test.gitTopLevel(plain), null)
+  assert.equal(__test.repoKey(plain), __test.rootHash(plain))
+})
+
+test("42. isLinkedWorktree: lane yes; main, submodule and --separate-git-dir no", () => {
+  const repo = initGitRepo(path.join(BASE, "identity-repo"))
+
+  // Submodule first, so the lane is created from a commit that has it.
+  const subSrc = initGitRepo(path.join(BASE, "identity-subsrc"))
+  gitRun(repo, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", subSrc, "vendor/sub"])
+  commitAll(repo, "add submodule")
+
+  const lane = path.join(BASE, "identity-lane")
+  gitRun(repo, ["worktree", "add", "-q", "-b", "lane-identity", lane])
+  assert.equal(__test.isLinkedWorktree(lane), true)
+  assert.equal(__test.isLinkedWorktree(repo), false)
+
+  // A submodule has a `.git` file but common dir == git dir: not a lane.
+  const submodule = path.join(repo, "vendor", "sub")
+  assert.equal(existsSync(path.join(submodule, ".git")), true)
+  assert.equal(__test.gitCommonDir(submodule), __test.gitDir(submodule))
+  assert.equal(__test.isLinkedWorktree(submodule), false)
+
+  // The same submodule inside a linked worktree is still a submodule.
+  gitRun(lane, ["-c", "protocol.file.allow=always", "submodule", "update", "--init", "vendor/sub"])
+  const laneSubmodule = path.join(lane, "vendor", "sub")
+  assert.equal(existsSync(path.join(laneSubmodule, ".git")), true)
+  assert.equal(__test.gitCommonDir(laneSubmodule), __test.gitDir(laneSubmodule))
+  assert.equal(__test.isLinkedWorktree(laneSubmodule), false)
+
+  // --separate-git-dir: `.git` is a file, but common == git dir.
+  const sepStore = path.join(BASE, "identity-sep-store")
+  const sepWorktree = path.join(BASE, "identity-sep-wt")
+  mkdirSync(sepStore, { recursive: true })
+  gitRun(BASE, ["init", "-q", "-b", "main", `--separate-git-dir=${sepStore}`, sepWorktree])
+  assert.equal(existsSync(path.join(sepWorktree, ".git")), true)
+  assert.equal(__test.gitCommonDir(sepWorktree), __test.gitDir(sepWorktree))
+  assert.equal(__test.isLinkedWorktree(sepWorktree), false)
+})
+
+test("43. approvalScan: both stores, relative/absolute spec, repo-key wins, exact digest", () => {
+  const repo = initGitRepo(path.join(BASE, "approvals-repo"))
+  const root = path.join(repo, "sub", "proj")
+  mkdirSync(path.join(root, ".slim", "spec"), { recursive: true })
+  const specText = scopedSpec(["src/**"])
+  const specPath = path.join(root, ".slim", "spec", "task.md")
+  writeFileSync(specPath, specText, "utf8")
+  commitAll(repo, "spec")
+
+  const digest = createHash("sha256").update(specText, "utf8").digest("hex")
+  const key = __test.repoKey(root)
+  assert.notEqual(key, __test.rootHash(root), "a git root must not use the legacy key")
+  const repoStore = path.join(APPROVALS_DIR, key)
+  const legacyStore = path.join(APPROVALS_DIR, __test.rootHash(root))
+
+  const record = (spec: string, sha: string): Record<string, unknown> => ({
+    root,
+    spec,
+    spec_sha256: sha,
+    task: "task",
+    approved_by: "human",
+    approved_at: "2026-11-30T00:00:00+00:00",
+  })
+  const writeRecord = (dir: string, name: string, body: Record<string, unknown>): string => {
+    mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, name)
+    writeFileSync(file, JSON.stringify(body) + "\n", "utf8")
+    return file
+  }
+
+  // Legacy store, absolute spec: dual-accept read.
+  const legacyFile = writeRecord(legacyStore, "legacy.json", record(specPath, digest))
+  let scan = __test.approvalScan(root)
+  assert.equal(scan.records, 1)
+  assert.equal(scan.approvals.length, 1)
+  assert.equal(scan.approvals[0].spec, __test.canonicalize(specPath, root))
+  assert.equal(scan.approvals[0].record, legacyFile)
+
+  // Repo-key store, root-relative spec: wins over the legacy duplicate.
+  const repoFile = writeRecord(repoStore, "repo.json", record(".slim/spec/task.md", digest))
+  scan = __test.approvalScan(root)
+  assert.equal(scan.records, 2, "records counts parseable records from both stores")
+  assert.equal(scan.approvals.length, 1, "one canonical spec path -> one approval")
+  assert.equal(scan.approvals[0].record, repoFile)
+
+  // Exact digest only; an unparseable file is not counted.
+  writeRecord(repoStore, "stale.json", record(".slim/spec/task.md", "0".repeat(64)))
+  writeFileSync(path.join(repoStore, "broken.json"), "{not json", "utf8")
+  scan = __test.approvalScan(root)
+  assert.equal(scan.records, 3)
+  assert.equal(scan.approvals.length, 1)
+
+  // A relative spec in the legacy store is accepted as well.
+  rmSync(repoStore, { recursive: true, force: true })
+  rmSync(legacyFile)
+  const legacyRel = writeRecord(legacyStore, "legacy-rel.json", record(".slim/spec/task.md", digest))
+  scan = __test.approvalScan(root)
+  assert.equal(scan.approvals.length, 1)
+  assert.equal(scan.approvals[0].record, legacyRel)
+
+  // Class matters: an index file never carries a mandate.
+  const indexText = specText.replace("`draft`", "`roadmap`")
+  writeFileSync(specPath, indexText, "utf8")
+  const indexDigest = createHash("sha256").update(indexText, "utf8").digest("hex")
+  writeRecord(legacyStore, "legacy-index.json", record(".slim/spec/task.md", indexDigest))
+  scan = __test.approvalScan(root)
+  assert.equal(scan.records, 2)
+  assert.equal(scan.approvals.length, 0, "index files carry no mandate")
+})
+
+test("44. gate: a repo-key approval is visible in the lane; editing invalidates it", async () => {
+  const repo = initGitRepo(path.join(BASE, "lane-gate-repo"))
+  const root = path.join(repo, "sub", "proj")
+  mkdirSync(path.join(root, ".slim", "spec"), { recursive: true })
+  const specText = scopedSpec(["src/**"])
+  writeFileSync(path.join(root, ".slim", "spec", "task.md"), specText, "utf8")
+  commitAll(repo, "spec")
+
+  const lane = path.join(BASE, "lane-gate-wt")
+  gitRun(repo, ["worktree", "add", "-q", "-b", "lane-gate", lane])
+  const laneRoot = path.join(lane, "sub", "proj")
+  const laneSpec = path.join(laneRoot, ".slim", "spec", "task.md")
+  assert.equal(readFileSync(laneSpec, "utf8"), specText, "lane must carry the approved bytes")
+
+  // No approval yet: the identical spec is blocked in the lane.
+  const blocked = await expectBlocked(laneRoot, "write", { filePath: path.join(laneRoot, "src", "a.ts") })
+  assert.ok(blocked.includes("no-approval"), blocked)
+
+  // Approve on main: the CLI phase writes the repo-key store with a
+  // root-relative spec (same shape here).
+  const digest = createHash("sha256").update(specText, "utf8").digest("hex")
+  const repoStore = path.join(APPROVALS_DIR, __test.repoKey(root))
+  mkdirSync(repoStore, { recursive: true })
+  writeFileSync(
+    path.join(repoStore, "task.json"),
+    JSON.stringify({
+      root,
+      spec: ".slim/spec/task.md",
+      spec_sha256: digest,
+      task: "task",
+      approved_by: "human",
+      approved_at: "2026-11-30T00:00:00+00:00",
+    }) + "\n",
+    "utf8",
+  )
+
+  // The main approval now covers the lane: same repo key, same bytes.
+  await expectAllowed(laneRoot, "write", { filePath: path.join(laneRoot, "src", "a.ts") })
+  const last = JSON.parse(auditLines().at(-1)!)
+  assert.equal(last.decision, "allowed")
+  assert.equal(last.reason, "allowed-via:task")
+
+  // Editing the lane spec invalidates the shared approval there.
+  appendFileSync(laneSpec, "\nLane-only edit.\n")
+  const invalid = await expectBlocked(laneRoot, "write", { filePath: path.join(laneRoot, "src", "a.ts") })
+  assert.ok(invalid.includes("inactive-spec"), invalid)
+})
+
+test("45. findRoot: a lane without .slim/spec is gated; a submodule stays a boundary", async () => {
+  const repo = initGitRepo(path.join(BASE, "lane-find-root-repo"))
+  mkdirSync(path.join(repo, ".slim", "spec"), { recursive: true })
+  writeFileSync(path.join(repo, ".slim", "spec", "task.md"), fixtureSpec(), "utf8")
+  commitAll(repo, "spec")
+
+  const lane = path.join(BASE, "lane-find-root-wt")
+  gitRun(repo, ["worktree", "add", "-q", "-b", "lane-find-root", lane])
+  rmSync(path.join(lane, ".slim"), { recursive: true, force: true })
+  mkdirSync(path.join(lane, "src"), { recursive: true })
+  assert.equal(existsSync(path.join(lane, ".slim", "spec")), false)
+
+  // The lane root is returned even without `.slim/spec` (fail closed)...
+  assert.equal(__test.findRoot(path.join(lane, "src", "a.ts")), realpathSync(lane))
+  // ...code writes are blocked with zero approvals...
+  const msg = await expectBlocked(lane, "write", { filePath: path.join(lane, "src", "a.ts") })
+  assert.ok(msg.includes("no-approval"), msg)
+  // ...and `.slim/spec/**` stays writable so the lane can be fixed.
+  await expectAllowed(lane, "write", { filePath: path.join(lane, ".slim", "spec", "task.md") })
+  assert.equal(JSON.parse(auditLines().at(-1)!).reason, "spec-dir")
+
+  // A submodule `.git` file is not a lane: the boundary stays closed.
+  const subSrc = initGitRepo(path.join(BASE, "lane-find-root-subsrc"))
+  gitRun(repo, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", subSrc, "vendor/sub"])
+  commitAll(repo, "add submodule")
+  const submodule = path.join(repo, "vendor", "sub")
+  assert.equal(__test.isLinkedWorktree(submodule), false)
+  mkdirSync(path.join(submodule, "src"), { recursive: true })
+  assert.equal(__test.findRoot(path.join(submodule, "src", "a.ts")), null)
+
+  // The same submodule inside a linked worktree keeps the boundary too.
+  const lane2 = path.join(BASE, "lane-find-root-wt2")
+  gitRun(repo, ["worktree", "add", "-q", "-b", "lane-find-root-2", lane2])
+  gitRun(lane2, ["-c", "protocol.file.allow=always", "submodule", "update", "--init", "vendor/sub"])
+  const laneSubmodule = path.join(lane2, "vendor", "sub")
+  assert.equal(__test.isLinkedWorktree(laneSubmodule), false)
+  mkdirSync(path.join(laneSubmodule, "src"), { recursive: true })
+  assert.equal(__test.findRoot(path.join(laneSubmodule, "src", "a.ts")), null)
+  // The enclosing lane is still detected above it.
+  assert.equal(__test.findRoot(path.join(lane2, "src", "a.ts")), realpathSync(lane2))
+})
+
+test("46. git identity: discovery env is scrubbed; nulls are not cached; successes are", () => {
+  const repo = initGitRepo(path.join(BASE, "identity-env-repo"))
+  const saved: Record<string, string | undefined> = {}
+  try {
+    for (const key of GIT_SCRUB) {
+      saved[key] = process.env[key]
+      process.env[key] = path.join(BASE, "bogus", key)
+    }
+    // A fresh root (not cached yet) must still resolve the real repository.
+    assert.equal(__test.gitCommonDir(repo), path.join(realpathSync(repo), ".git"))
+    assert.equal(__test.gitTopLevel(repo), realpathSync(repo))
+    assert.equal(__test.isLinkedWorktree(repo), false)
+  } finally {
+    for (const key of GIT_SCRUB) {
+      if (saved[key] === undefined) delete process.env[key]
+      else process.env[key] = saved[key]
+    }
+  }
+
+  // A transient null is recomputed, not cached forever.
+  const late = path.join(BASE, "identity-late-repo")
+  mkdirSync(late, { recursive: true })
+  assert.equal(__test.gitCommonDir(late), null)
+  gitRun(late, ["init", "-q", "-b", "main"])
+  assert.equal(__test.gitCommonDir(late), path.join(realpathSync(late), ".git"))
+
+  // A successful lookup is cached per process (the path stays authoritative).
+  const cached = initGitRepo(path.join(BASE, "identity-cache-repo"))
+  const first = __test.gitCommonDir(cached)
+  assert.equal(first, path.join(realpathSync(cached), ".git"))
+  rmSync(path.join(cached, ".git"), { recursive: true, force: true })
+  assert.equal(__test.gitCommonDir(cached), first)
+})
+
+test("47. approvalDirs: repo-key first then legacy; non-git has a single store", () => {
+  const repo = initGitRepo(path.join(BASE, "dirs-repo"))
+  const root = path.join(repo, "sub", "proj")
+  mkdirSync(root, { recursive: true })
+
+  const dirs = __test.approvalDirs(root)
+  assert.equal(dirs.length, 2)
+  assert.equal(dirs[0], path.join(APPROVALS_DIR, __test.repoKey(root)))
+  assert.equal(dirs[1], path.join(APPROVALS_DIR, __test.rootHash(root)))
+  assert.notEqual(dirs[0], dirs[1])
+
+  const plain = path.join(BASE, "dirs-plain")
+  mkdirSync(plain, { recursive: true })
+  assert.deepEqual(__test.approvalDirs(plain), [path.join(APPROVALS_DIR, __test.rootHash(plain))])
+})
+
+test("48. oracle P1: a subproject lane without any .slim/spec fails closed at the lane top", async () => {
+  const repo = initGitRepo(path.join(BASE, "lane-subproject-repo"))
+  mkdirSync(path.join(repo, "sub", "proj", "src"), { recursive: true })
+  writeFileSync(path.join(repo, "sub", "proj", "src", "main.ts"), "export const x = 1\n", "utf8")
+  commitAll(repo, "subproject")
+
+  const lane = path.join(BASE, "lane-subproject-wt")
+  gitRun(repo, ["worktree", "add", "-q", "-b", "lane-subproject", lane])
+
+  // Documented limitation (oracle P1): the fail-closed fallback root is the
+  // lane top, not `<lane>/sub/proj` -- the nested project has no `.slim/spec`
+  // and the walk stops at the lane's `.git`. Recreate the lane from the
+  // approved commit, or repair it outside the tool loop (bash/human).
+  assert.equal(existsSync(path.join(lane, "sub", "proj", ".slim", "spec")), false)
+  assert.equal(existsSync(path.join(lane, ".slim")), false)
+  assert.equal(__test.findRoot(path.join(lane, "sub", "proj", "src", "a.ts")), realpathSync(lane))
+
+  // Subproject code is gated at the lane top with zero approvals.
+  const code = await expectBlocked(lane, "write", { filePath: path.join(lane, "sub", "proj", "src", "a.ts") })
+  assert.ok(code.includes("no-approval"), code)
+
+  // The nested project spec dir is not this root's spec zone: creating it is
+  // an ordinary gated write (`no-approval`), not a `spec-dir` exemption.
+  const nested = await expectBlocked(lane, "write", {
+    filePath: path.join(lane, "sub", "proj", ".slim", "spec", "x.md"),
+  })
+  assert.ok(nested.includes("no-approval"), nested)
+
+  // Only `<lane>/.slim/spec/**` is the always-writable spec zone of that root.
+  await expectAllowed(lane, "write", { filePath: path.join(lane, ".slim", "spec", "x.md") })
+  assert.equal(JSON.parse(auditLines().at(-1)!).reason, "spec-dir")
+})

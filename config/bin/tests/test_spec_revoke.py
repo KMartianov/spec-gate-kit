@@ -441,3 +441,210 @@ def test_bare_approved_token_is_reverted(ws: Path, status_line: str, expected: s
     assert status_lines == [expected.strip()]
     assert "- **Утверждено:**" not in updated
     assert not rec.exists()
+
+
+# ---------------------------------------------------------------------------
+# Repo-scoped stores: main <-> lane revocation (worktree-lanes-p0 §3.4)
+# ---------------------------------------------------------------------------
+
+GIT_ENV = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+
+
+def git(root: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(root), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=GIT_ENV,
+    )
+
+
+def commit_all(root: Path) -> None:
+    git(root, "add", "-A")
+    git(
+        root,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-q",
+        "-m",
+        "fixture",
+    )
+
+
+def make_repo(ws: Path, *, name: str = "proj") -> Path:
+    """A committed git repository with one draft contract (alpha)."""
+    root = ws / name
+    make_draft(root / ".slim" / "spec" / "alpha.md")
+    (root / "src").mkdir()
+    (root / "src" / "app.py").write_text("# app\n", encoding="utf-8")
+    git(root, "init", "-q")
+    commit_all(root)
+    return root
+
+
+def add_lane(root: Path, path: Path, branch: str = "lane/one") -> Path:
+    git(root, "worktree", "add", "-q", "-b", branch, str(path))
+    return path
+
+
+def legacy_record(
+    project_root: Path,
+    approvals: Path,
+    spec: Path,
+    *,
+    recorded_spec: str | None = None,
+) -> Path:
+    """A pre-contract record in that project root's own root-hash store."""
+    record = {
+        "root": str(Path(project_root).resolve()),
+        "spec": recorded_spec if recorded_spec is not None else str(Path(spec).resolve()),
+        "spec_sha256": sha_file(spec),
+        "task": Path(spec).stem,
+        "approved_by": "human",
+        "approved_at": STAMP,
+    }
+    rec_dir = approvals / spec_scope.root_hash(Path(project_root).resolve())
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    record_file = rec_dir / f"{Path(spec).stem}.json"
+    record_file.write_text(
+        json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return record_file
+
+
+def test_main_revoke_removes_a_live_lane_legacy_record(ws: Path) -> None:
+    root = make_repo(ws)
+    lane = add_lane(root, ws / "lane")
+    approvals = ws / "approvals"
+    lane_spec = lane / ".slim" / "spec" / "alpha.md"
+    lane_alpha = legacy_record(lane, approvals, lane_spec)
+    lane_beta = legacy_record(lane, approvals, make_draft(lane / ".slim" / "spec" / "beta.md"))
+    main_spec = root / ".slim" / "spec" / "alpha.md"
+
+    result = run(root, approvals, "alpha")
+
+    assert result.returncode == 0, result.stderr
+    # The lane's absolute pre-contract record names the same contract, so it dies.
+    assert not lane_alpha.exists()
+    # A different spec in the same (foreign) store is never touched.
+    assert lane_beta.is_file()
+    assert "`draft`" in main_spec.read_text(encoding="utf-8")
+    # The message names the removed file and the kept foreign one.
+    assert "removed approval record:" in result.stdout
+    assert "note: 1 record(s) of other specs were kept" in result.stdout
+
+
+def test_lane_revoke_removes_the_main_legacy_record(ws: Path) -> None:
+    root = make_repo(ws)
+    lane = add_lane(root, ws / "lane")
+    approvals = ws / "approvals"
+    main_alpha = legacy_record(root, approvals, root / ".slim" / "spec" / "alpha.md")
+    lane_spec = lane / ".slim" / "spec" / "alpha.md"
+
+    result = run(lane, approvals, "alpha")
+
+    assert result.returncode == 0, result.stderr
+    assert not main_alpha.exists()
+    assert "`draft`" in lane_spec.read_text(encoding="utf-8")
+    assert "linked worktree" in result.stderr  # the shared-store warning
+
+
+def test_revoke_from_a_subdirectory_matches_a_root_relative_record(ws: Path) -> None:
+    root = make_repo(ws)
+    approvals = ws / "approvals"
+    spec = root / ".slim" / "spec" / "alpha.md"
+    rec_dir = approvals / spec_scope.repo_key(root)
+    rec_dir.mkdir(parents=True)
+    record = rec_dir / "alpha.json"
+    record.write_text(
+        json.dumps(
+            {
+                "root": str(root.resolve()),
+                "spec": ".slim/spec/alpha.md",  # the portable, root-relative form
+                "spec_sha256": sha_file(spec),
+                "task": "alpha",
+                "approved_by": "human",
+                "approved_at": STAMP,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    result = run(root / "src", approvals, "alpha")
+
+    assert result.returncode == 0, result.stderr
+    assert not record.exists()
+    assert "`draft`" in spec.read_text(encoding="utf-8")
+
+
+def test_multiple_versions_and_stores_warn_and_are_all_removed(ws: Path) -> None:
+    root = make_repo(ws)
+    approvals = ws / "approvals"
+    spec = root / ".slim" / "spec" / "alpha.md"
+    repo_dir = approvals / spec_scope.repo_key(root)
+    repo_dir.mkdir(parents=True)
+    store_record = repo_dir / "v1.json"
+    store_record.write_text(
+        json.dumps(
+            {
+                "root": str(root.resolve()),
+                "spec": ".slim/spec/alpha.md",
+                "spec_sha256": sha_file(spec),
+                "approved_at": STAMP,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    legacy = legacy_record(root, approvals, spec)
+
+    listed = run(root, approvals, "alpha", "--list")
+
+    assert listed.returncode == 0, listed.stderr
+    assert "store: repo" in listed.stdout
+    assert f"store: root_hash({root.resolve()})" in listed.stdout
+    assert listed.stdout.count("would remove approval record:") == 2
+    assert store_record.is_file() and legacy.is_file()  # preview writes nothing
+
+    result = run(root, approvals, "alpha")
+
+    assert result.returncode == 0, result.stderr
+    assert "2 approval records across" in result.stderr
+    assert not store_record.exists() and not legacy.exists()
+    # The legacy store became empty and is removed; the shared repo-key store is
+    # never removed.
+    assert not (approvals / spec_scope.root_hash(root.resolve())).exists()
+    assert repo_dir.is_dir()
+
+
+def test_unattributable_legacy_record_is_reported_and_kept(ws: Path) -> None:
+    root = make_repo(ws)
+    approvals = ws / "approvals"
+    junk_dir = approvals / spec_scope.root_hash(root.resolve())
+    junk_dir.mkdir(parents=True)
+    junk = junk_dir / "junk.json"
+    junk.write_text(
+        json.dumps({"root": str(root.resolve()), "spec_sha256": "0" * 64}, indent=2)
+        + "\n",
+        encoding="utf-8",
+    )
+
+    listed = run(root, approvals, "alpha", "--list")
+
+    assert listed.returncode == 0, listed.stderr
+    assert "unattributable record (kept, never guessed)" in listed.stdout
+
+    result = run(root, approvals, "alpha")
+
+    assert result.returncode == 0, result.stderr
+    assert junk.is_file()  # never guessed, never deleted
+    assert junk_dir.is_dir()  # not empty, so the store survives

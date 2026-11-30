@@ -1,7 +1,9 @@
-# Deferred supply work
+# Deferred work
 
-Items deliberately out of scope for `managed-supply-fix-p0` (0.6.0). No ordering
-or delivery promise is implied.
+Items deliberately out of scope for the current contracts. No ordering or
+delivery promise is implied.
+
+## Supply (`managed-supply-fix-p0`, 0.6.0)
 
 - **File↔directory restructure** — `kit.py` refuses it explicitly in 0.6.0; a
   migration/repair design is still needed.
@@ -15,3 +17,23 @@ or delivery promise is implied.
   are not protected.
 - **Case-insensitive filesystems** — no case-folding policy; path matching stays
   case-sensitive.
+
+## Worktree lanes (`worktree-lanes-p0`, 0.7.0)
+
+- **Namespaced evidence** — `verify/<slug>/<id>.json` is not implemented; the
+  store stays flat. One contract per active lane is the current collision rule.
+- **Cross-lane same-id merge** — two lanes can independently introduce the same
+  DoD id before either tree sees the other. `docs-lint` on merged main must catch
+  it; the fix is rename + re-run DoD, never deleting evidence.
+- **Removed-lane legacy** — `project_roots` only covers existing worktrees. A
+  lane removed before `--migrate-approvals --prune-legacy`/`spec-revoke` leaves
+  its legacy root-hash store unreachable from main; clean up while the lane
+  exists.
+- **`spec-lane` CLI / automatic Git mutation** — no `git worktree
+  add/remove/merge` automation; the worktrees skill and explicit human
+  confirmation own those operations.
+- **Lane path/preflight follow-ups** — `spec-preflight` does not consume
+  `ARCH.md` lane policy; path/branch validation remains in `spec-status` and the
+  worktrees skill.
+- **`optflow-seg`** — the kit does not install or edit into it; its
+  `documentation/agents/workflow.md` and advisor rules remain authoritative.

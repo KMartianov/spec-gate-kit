@@ -10,7 +10,7 @@
 
 | Slug | Состояние | Назначение |
 |---|---|---|
-| `worktree-lanes-p0` | `draft` (ожидает human approve; @council approve 2026-11-30) | repo-scoped approvals по common dir+project subpath, relative/content-addressed records, lane identity/policy, copy-only migration + `--prune-legacy`, revoke across project roots |
+| `worktree-lanes-p0` | `approved` (2026-11-30; реализация 0.7.0) | repo-scoped approvals по common dir+project subpath, relative/content-addressed records, lane identity/policy, copy-only migration + `--prune-legacy`, revoke across project roots |
 
 ## Очередь
 

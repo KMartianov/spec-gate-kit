@@ -57,10 +57,24 @@ and ``stale_reason``.
 
 Approval-store helpers: ``approvals_dir_from`` (one resolver: explicit
 argument, then ``OPENCODE_APPROVALS_DIR``, then :data:`APPROVALS_DIR`),
+``approval_dirs`` / ``legacy_approval_dirs`` (the repo-key + legacy read set and
+the per-worktree legacy set), ``approval_record_name`` /
+``approval_target_path`` (content-addressed writer helpers),
 ``spec_approval_records`` (every record naming one spec, valid or stale, with
 its digest and the additive §3.4 fields) and ``classify_approval_records``
-(portfolio buckets ``active`` / ``retired`` / ``orphan``; ``retired`` means the
-recorded spec exists under ``.slim/spec/archive/**``, GOV-6).
+(portfolio buckets ``active`` / ``retired`` / ``orphan`` / ``other_worktree``;
+``retired`` means the recorded spec exists under ``.slim/spec/archive/**``
+(GOV-6), ``other_worktree`` means the same bytes live in another worktree).
+
+Worktree identity (worktree-lanes-p0 §3.1): ``git_common_dir``, ``git_dir``,
+``git_top_level`` and ``git_worktrees`` run scrubbed, short-timeout git calls
+(``GIT_DIR``/``GIT_COMMON_DIR``/``GIT_WORK_TREE``/``GIT_INDEX_FILE`` removed)
+and return realpaths; ``repo_key`` is the clone-scoped approval key
+(common dir + project subpath, ``root_hash`` fallback), ``is_linked_worktree``
+is the real common-vs-git-dir comparison (False for submodules and
+``--separate-git-dir``) and ``project_roots`` maps every worktree top to the
+same gated subproject.  ``lane_policy`` reads the optional ``lane`` policy
+lazily, so an invalid lane never bricks retention/freshness/approval.
 
 Filesystem helpers shared by the CLI writers: ``find_root`` (nearest project
 root), ``slugify`` (a spec's stable slug) and ``atomic_write`` (same-directory
@@ -661,6 +675,217 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
         return None
 
 
+#: Variables that make git report a different repository than ``-C root``.
+#: Identity calls scrub them so a caller's environment cannot redirect
+#: ``rev-parse`` (worktree-lanes-p0 §3.1; the plugin scrubs the same four).
+_GIT_IDENTITY_ENV = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+
+#: Identity calls run before a gate decision: a broken repository must not
+#: hang it, so the timeout is short (the plugin uses the same 5 s bound).
+_GIT_IDENTITY_TIMEOUT = 5.0
+
+
+def _git_identity_env() -> dict[str, str]:
+    """``os.environ`` without the four variables that relocate git itself."""
+    return {key: value for key, value in os.environ.items() if key not in _GIT_IDENTITY_ENV}
+
+
+def _git_out(root: Path, *args: str) -> str | None:
+    """One scrubbed, short-timeout ``git -C root`` call; ``None`` on any failure.
+
+    ``surrogateescape`` keeps odd (non-UTF-8) path names readable instead of
+    raising, matching :func:`_git`.
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            timeout=_GIT_IDENTITY_TIMEOUT,
+            env=_git_identity_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    value = proc.stdout.strip()
+    return value or None
+
+
+def _realpath(value: Path | str) -> Path:
+    """``os.path.realpath`` as a ``Path`` (total: odd input returns itself)."""
+    try:
+        return Path(os.path.realpath(os.fspath(value)))
+    except (OSError, ValueError):
+        return Path(value)
+
+
+def _identity_path(root: Path, *args: str) -> Path | None:
+    """A ``rev-parse`` path answer, resolved against ``root`` and realpath'd.
+
+    ``git`` prints ``--git-dir``/``--git-common-dir`` relative to the process
+    cwd (the ``-C root`` directory) for a main checkout and absolutely for a
+    linked worktree; both are anchored here.
+    """
+    raw = _git_out(root, *args)
+    if raw is None:
+        return None
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        candidate = Path(root) / candidate
+    return _realpath(candidate)
+
+
+def git_common_dir(root: Path) -> Path | None:
+    """Realpath of ``git rev-parse --git-common-dir``, or ``None``.
+
+    The common dir is the clone identity: a main checkout and every linked
+    worktree of the same repository report the same value (a submodule has its
+    own common dir).  ``None`` means "not a repository / git unavailable" --
+    the caller falls back to :func:`root_hash` (worktree-lanes-p0 §3.1).
+    """
+    return _identity_path(root, "rev-parse", "--git-common-dir")
+
+
+def git_dir(root: Path) -> Path | None:
+    """Realpath of ``git rev-parse --git-dir``, or ``None``.
+
+    In a linked worktree this is ``<common>/worktrees/<name>``; in a main
+    checkout, a submodule or a ``--separate-git-dir`` checkout it equals the
+    common dir.  That difference is the linked-worktree signal.
+    """
+    return _identity_path(root, "rev-parse", "--git-dir")
+
+
+def git_top_level(root: Path) -> Path | None:
+    """Realpath of ``git rev-parse --show-toplevel``, or ``None``.
+
+    ``None`` for a bare repository, a non-git directory or a git failure.
+    """
+    return _identity_path(root, "rev-parse", "--show-toplevel")
+
+
+def git_worktrees(root: Path) -> list[Path]:
+    """Every ``worktree <path>`` line of ``git worktree list --porcelain``.
+
+    Porcelain order is preserved and every path is realpath'd; index ``0`` is
+    the main worktree (the spec uses it as ``common_root``).  Calls made from a
+    linked worktree still list the main worktree first.  An empty list means
+    git is unavailable or the directory is not a working tree.
+    """
+    output = _git_out(root, "worktree", "list", "--porcelain")
+    if output is None:
+        return []
+    tops: list[Path] = []
+    for line in output.splitlines():
+        if not line.startswith("worktree "):
+            continue
+        raw = line[len("worktree ") :].strip()
+        if not raw:
+            continue
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = Path(root) / candidate
+        tops.append(_realpath(candidate))
+    return tops
+
+
+def _rel_under(root: Path, top: Path) -> str | None:
+    """POSIX path of ``root`` below ``top`` (``""`` when equal), else ``None``.
+
+    ``..`` / an absolute result means the root is not inside that top level;
+    the caller must fall back rather than guess a key.
+    """
+    try:
+        rel = os.path.relpath(os.fspath(root), os.fspath(top))
+    except (OSError, ValueError):
+        return None
+    if rel == os.curdir:
+        return ""
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep):
+        return None
+    if os.path.isabs(rel):
+        return None
+    return Path(rel).as_posix()
+
+
+def _project_roots(root: Path) -> list[Path]:
+    """Project root of every existing worktree of this clone (see public helper)."""
+    root = Path(root)
+    top = git_top_level(root)
+    if top is None:
+        return []
+    rel = _rel_under(_realpath(root), top)
+    if rel is None:
+        return []
+    out: list[Path] = []
+    seen: set[str] = set()
+    for worktree_top in git_worktrees(root):
+        candidate = _realpath(worktree_top / rel) if rel else _realpath(worktree_top)
+        key = os.fspath(candidate)
+        if key not in seen:
+            seen.add(key)
+            out.append(candidate)
+    return out
+
+
+def project_roots(root: Path) -> list[Path]:
+    """The gated project root inside every worktree of the clone, main first.
+
+    For each ``worktree <path>`` top of ``git worktree list --porcelain`` this
+    returns ``<top>/<rel(root, git-top-level(root))>``, so main and a lane of
+    ``repo/sub/proj`` both yield ``<...>/sub/proj`` (worktree-lanes-p0 §3.1).
+    An empty list means git is unavailable or ``root`` is not under a top
+    level -- there is then no other worktree to consult.
+    """
+    return _project_roots(root)
+
+
+def is_linked_worktree(root: Path) -> bool:
+    """True in a genuine linked worktree (not main, submodule or separate dir).
+
+    Both dirs must exist and their realpaths must differ.  A submodule (its
+    git dir *is* its common dir, including a submodule inside a linked
+    worktree) and ``--separate-git-dir`` therefore stay ``False``; no
+    ``/worktrees/`` string heuristic is used (worktree-lanes-p0 §3.1/§3.5).
+    """
+    common = git_common_dir(root)
+    directory = git_dir(root)
+    if common is None or directory is None:
+        return False
+    if not common.is_dir() or not directory.is_dir():
+        return False
+    return _realpath(common) != _realpath(directory)
+
+
+def repo_key(root: Path) -> str:
+    """Clone-scoped approval key, 16 hex characters (worktree-lanes-p0 §3.1).
+
+    $$\\operatorname{repoKey}(r)=\\operatorname{SHA256}
+      \\bigl(\\operatorname{realpath}(\\operatorname{gitCommonDir}(r))
+      \\;\\|\\;\\texttt{0x00}\\;\\|\\;
+      \\operatorname{rel}(r,\\operatorname{gitTopLevel}(r))\\bigr)[:16]$$
+
+    ``rel == "."`` is normalized to ``""``; both sides are realpath'd and a
+    ``..`` result is rejected.  Main and any lane of the same project share the
+    key, while ``repo/sub-a`` and ``repo/sub-b`` differ.  A non-git directory,
+    a bare repository, a broken git invocation or a root outside its top level
+    falls back to :func:`root_hash` (the legacy store), so the reader still
+    works with one store.
+    """
+    root = Path(root)
+    common = git_common_dir(root)
+    top = git_top_level(root)
+    if common is None or top is None:
+        return root_hash(root)
+    rel = _rel_under(_realpath(root), top)
+    if rel is None:
+        return root_hash(root)
+    payload = os.fspath(common).encode("utf-8") + b"\x00" + rel.encode("utf-8")
+    return sha256_hex(payload)[:16]
+
+
 def _governance_path(rel: str) -> bool:
     """True for ``.slim/spec/**``, ``.slim/drafts/**`` and ``verify/**``.
 
@@ -888,6 +1113,130 @@ def approvals_dir_from(approvals_dir: Path | None = None) -> Path:
     return APPROVALS_DIR
 
 
+def _dedupe_dirs(dirs: list[Path]) -> list[Path]:
+    """Drop exact duplicate directories, preserving order (repo-key first)."""
+    out: list[Path] = []
+    seen: set[str] = set()
+    for directory in dirs:
+        key = os.fspath(directory)
+        if key not in seen:
+            seen.add(key)
+            out.append(directory)
+    return out
+
+
+def approval_dirs(root: Path, approvals_dir: Path | None = None) -> list[Path]:
+    """The **read** stores for one project root, repo-key first.
+
+    ``[base/<repo_key(root)>, base/<root_hash(root)>]``, deduped.  In a
+    non-git root ``repo_key == root_hash`` and only one directory remains; the
+    legacy root-key directory is kept so pre-contract records stay readable
+    (worktree-lanes-p0 §3.1).  Writers target the first element through
+    :func:`approval_target_path`; readers scan both.
+    """
+    base = approvals_dir_from(approvals_dir)
+    return _dedupe_dirs([base / repo_key(root), base / root_hash(root)])
+
+
+def legacy_approval_dirs(root: Path, approvals_dir: Path | None = None) -> list[Path]:
+    """Every legacy root-key store reachable from this root, current included.
+
+    ``base/<root_hash(p)>`` for each project root ``p`` of
+    :func:`project_roots` (main and every existing lane of the clone), plus the
+    current root's own legacy store, deduped.  Used by ``spec-revoke`` and by
+    tests to see pre-contract lane stores; it is deliberately **not** the read
+    set of the normal readers (they use :func:`approval_dirs`).
+    """
+    base = approvals_dir_from(approvals_dir)
+    return _dedupe_dirs(
+        [base / root_hash(project) for project in _project_roots(root)]
+        + [base / root_hash(root)]
+    )
+
+
+def approval_record_name(root: Path, spec: Path, digest: str) -> str:
+    """Content-addressed record file name (worktree-lanes-p0 §3.2).
+
+    ``<sha256(root-relative spec)[:16]>-<digest[:16]>-<slug>.json``.  The slug
+    is the spec file's stem; ``digest`` is the full 64-hex SHA-256 of the spec
+    bytes (validated, so a truncated/odd digest fails loudly instead of
+    producing an ambiguous name).  Two byte versions of one spec therefore
+    coexist; the same ``(rel_spec, digest)`` maps to the same file.
+    """
+    digest = str(digest)
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError(
+            f"approval record digest must be 64 lowercase hex chars, got {digest!r}"
+        )
+    try:
+        rel_spec = spec_rel(Path(root).resolve(), Path(spec).resolve())
+    except (OSError, RuntimeError):
+        rel_spec = spec_rel(Path(root), Path(spec))
+    return (
+        f"{sha256_hex(rel_spec.encode('utf-8'))[:16]}-"
+        f"{digest[:16]}-{Path(spec).stem}.json"
+    )
+
+
+def approval_target_path(
+    root: Path,
+    spec: Path,
+    digest: str,
+    base: Path | None = None,
+) -> Path:
+    """Where a writer stores one approval: ``base/<repo_key>/<content name>``.
+
+    ``base`` defaults to :func:`approvals_dir_from` (explicit ``--approvals-dir``
+    or the environment, then the host default), so callers never assemble the
+    repo-key directory themselves.  This helper only computes the path: the
+    writer owns atomicity and the same-digest deletion invariant.
+    """
+    store = approvals_dir_from(base) / repo_key(root)
+    return store / approval_record_name(root, spec, digest)
+
+
+def _dedupe_records(records: list[ApprovalRecord]) -> list[ApprovalRecord]:
+    """Collapse duplicate records by ``(resolved spec, digest)``, first wins.
+
+    Malformed records carry no identity, so each file stays distinct.  The
+    caller feeds stores in repo-key-then-legacy order, which is what makes the
+    repo-key copy win.
+    """
+    out: list[ApprovalRecord] = []
+    seen: set[tuple[str, str | None, str]] = set()
+    for record in records:
+        key = (
+            str(record.spec),
+            record.sha256,
+            str(record.path) if record.malformed else "",
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(record)
+    return out
+
+
+def _store_records(
+    root: Path,
+    base: Path | None = None,
+) -> list[ApprovalRecord]:
+    """Every record of :func:`approval_dirs`, repo-key store first.
+
+    Order: store order (repo-key, then legacy), record-file name within each
+    store.  An unreadable record file comes back ``malformed`` (it carries no
+    spec identity); readers that only need identified records filter those out
+    and :func:`classify_approval_records` reports them as orphans.
+    """
+    records: list[ApprovalRecord] = []
+    for directory in approval_dirs(root, base):
+        if not directory.is_dir():
+            continue
+        for record_file in sorted(directory.glob("*.json")):
+            records.append(_record_from_file(root, record_file))
+    return records
+
+
 @dataclass(frozen=True)
 class ApprovalRecord:
     """One parsed approval record of one project's store.
@@ -1000,32 +1349,32 @@ def spec_approval_records(
     spec: Path,
     approvals_dir: Path | None = None,
 ) -> list[ApprovalRecord]:
-    """Every record naming one spec -- valid or stale -- in record-file order.
+    """Every record naming one spec -- valid or stale -- in store order.
 
     This is the read model behind the truthfulness rules of spec §3.4: an
     ``unchanged`` approval needs a *valid* record, while a text-approved spec
     without one is merely ``recorded``; a stale record's digest is the
     ``previous_sha256`` of the next approval.  Records are matched by their
     ``spec`` field (never by filename), accepting both the legacy absolute and
-    the root-relative form.  Unattributable record files are not "for this
-    spec" and are omitted here (see :func:`classify_approval_records`).
+    the root-relative form.  Both :func:`approval_dirs` are scanned (repo-key
+    first, then legacy) and duplicates with the same resolved spec and digest
+    collapse to the repo-key copy.  Unattributable record files are not "for
+    this spec" and are omitted here (see :func:`classify_approval_records`).
     """
     root = Path(root)
-    base = approvals_dir_from(approvals_dir)
     try:
         target = Path(spec).resolve()
     except OSError:
         target = Path(spec)
-    records: list[ApprovalRecord] = []
-    record_dir = base / root_hash(root)
-    if not record_dir.is_dir():
-        return records
-    for record_file in sorted(record_dir.glob("*.json")):
-        record = _record_from_file(root, record_file)
-        if record.malformed or record.spec != target:
-            continue
-        records.append(replace(record, valid=_record_is_valid(root, record.spec, record.sha256)))
-    return records
+    records = [
+        record
+        for record in _store_records(root, approvals_dir)
+        if not record.malformed and record.spec == target
+    ]
+    return [
+        replace(record, valid=_record_is_valid(root, record.spec, record.sha256))
+        for record in _dedupe_records(records)
+    ]
 
 
 def _archived_counterpart(root: Path, missing: Path) -> Path | None:
@@ -1054,11 +1403,49 @@ def _archived_counterpart(root: Path, missing: Path) -> Path | None:
     return matches[0] if len(matches) == 1 else None
 
 
+def _same_digest(path: Path, digest: str | None) -> bool:
+    """True when ``path`` is a file whose bytes hash to ``digest``."""
+    if digest is None:
+        return False
+    try:
+        return sha256_hex(path.read_bytes()) == digest
+    except OSError:
+        return False
+
+
+def _other_worktree_kind(
+    other_roots: list[Path],
+    recorded_spec: str | None,
+    digest: str | None,
+) -> str | None:
+    """``other_worktree`` / ``retired`` for a record missing in the current root.
+
+    ``recorded_spec`` is the record's raw ``spec`` field: a relative value is
+    anchored at each project root (the portable, cross-lane form), a legacy
+    absolute value resolves as-is.  A live copy with the same digest in *any*
+    other worktree wins; only when none exists does an archived copy make the
+    record ``retired`` (dead by location, worktree-lanes-p0 §3.1/§3.6).
+    """
+    if recorded_spec is None:
+        return None
+    retired = False
+    for project_root in other_roots:
+        candidate = norm_spec_path(project_root, recorded_spec)
+        if candidate.is_file():
+            if _same_digest(candidate, digest):
+                return "other_worktree"
+            continue
+        if _archived_counterpart(project_root, candidate) is not None:
+            retired = True
+    return "retired" if retired else None
+
+
 def classify_approval_records(
     root: Path,
     approvals_dir: Path | None = None,
+    project_roots: list[Path] | None = None,
 ) -> dict[str, tuple[ApprovalRecord, ...]]:
-    """Classify every record of the project's store into three buckets.
+    """Classify every record of both stores into four buckets.
 
     ``active``
         the recorded spec is an active contract (directly in ``.slim/spec``,
@@ -1068,23 +1455,44 @@ def classify_approval_records(
         without delete (GOV-6): the record is dead by location, not an anomaly.
         ``bin/spec-retire`` does not rewrite the record, so a record that still
         names the removed active path is matched to its archive file name.
+        A spec archived in *another* worktree is also ``retired``.
+    ``other_worktree``
+        the recorded spec is missing in the current root but a file with the
+        same bytes exists at the same project-relative path in another
+        worktree of the clone (main/lane visibility, worktree-lanes-p0 §3.1).
     ``orphan``
-        everything else: a missing/deleted spec with no archive counterpart, an
+        everything else: a missing/deleted spec with no archive counterpart and
+        no live copy elsewhere, a file with a different digest elsewhere, an
         index/undeclared file, a path outside the spec tree, or an
         unattributable record file.
 
-    Deterministic order (record-file name) within each bucket.  ``spec-status``
-    uses this so a sanctioned retire is no longer reported as
-    ``orphan-approval`` (spec §3.8).
+    ``project_roots`` is a list of **project roots** (not worktree tops), e.g.
+    ``spec_scope.project_roots(root)`` computed once by ``spec-status``; when
+    omitted it is computed here.  The current root is excluded from that scan.
+    Records are read from :func:`approval_dirs` (repo-key first) and duplicates
+    with the same resolved spec and digest collapse to the repo-key copy.
+    Deterministic order (store, then record-file name) within each bucket.
     """
     root = Path(root)
-    base = approvals_dir_from(approvals_dir)
-    buckets: dict[str, list[ApprovalRecord]] = {"active": [], "retired": [], "orphan": []}
-    record_dir = base / root_hash(root)
-    if not record_dir.is_dir():
-        return {name: tuple(items) for name, items in buckets.items()}
-    for record_file in sorted(record_dir.glob("*.json")):
-        record = _record_from_file(root, record_file)
+    buckets: dict[str, list[ApprovalRecord]] = {
+        "active": [],
+        "retired": [],
+        "orphan": [],
+        "other_worktree": [],
+    }
+    candidates = _project_roots(root) if project_roots is None else project_roots
+    current = _realpath(root)
+    other_roots: list[Path] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        resolved = _realpath(candidate)
+        key = os.fspath(resolved)
+        if resolved == current or key in seen:
+            continue
+        seen.add(key)
+        other_roots.append(resolved)
+
+    for record in _dedupe_records(_store_records(root, approvals_dir)):
         if record.malformed:
             buckets["orphan"].append(record)
             continue
@@ -1106,10 +1514,16 @@ def classify_approval_records(
             # Sanctioned retire: the record still names the pre-retire path.
             buckets["retired"].append(replace(record, valid=False))
             continue
+        elif other_roots and not record.spec.exists():
+            kind = _other_worktree_kind(other_roots, record.recorded_spec, record.sha256)
+            if kind == "other_worktree":
+                buckets["other_worktree"].append(record)
+                continue
+            if kind == "retired":
+                buckets["retired"].append(replace(record, valid=False))
+                continue
         buckets["orphan"].append(record)
     return {name: tuple(items) for name, items in buckets.items()}
-
-
 
 
 def find_valid_approval(
@@ -1123,7 +1537,10 @@ def find_valid_approval(
     class ``spec`` (GOV-7); the recorded sha256 must equal the current content.
     Archive and non-contract files never have an approval (retire без delete).
     The recorded ``spec`` is accepted both as a legacy absolute path and as a
-    root-relative one (dual-accept, spec §3).
+    root-relative one (dual-accept, spec §3.1): a relative record is portable
+    between main and its lanes, an absolute one is anchored to the root it
+    names.  ``approval_dirs`` is scanned repo-key first, so a shared record
+    wins over a legacy duplicate.
     """
     if spec is None:
         return None, None
@@ -1142,18 +1559,18 @@ def find_valid_approval(
     if classify(text) != "spec":
         return None, None
     digest = sha256_hex(content)
-    base = approvals_dir_from(approvals_dir)
-    for record_file, record in _load_records(base / root_hash(root)):
-        spec_raw = record.get("spec")
-        record_digest = record.get("spec_sha256")
-        if not isinstance(spec_raw, str) or not isinstance(record_digest, str):
-            continue
-        # Dual-accept (spec §3.1): a legacy absolute record resolves as-is, a
-        # root-relative one is anchored at ``root`` (portable across clones).
-        if norm_spec_path(root, spec_raw) != spec.resolve():
-            continue
-        if record_digest == digest:
-            return record_file, record
+    for directory in approval_dirs(root, approvals_dir):
+        for record_file, record in _load_records(directory):
+            spec_raw = record.get("spec")
+            record_digest = record.get("spec_sha256")
+            if not isinstance(spec_raw, str) or not isinstance(record_digest, str):
+                continue
+            # Dual-accept (spec §3.1): a legacy absolute record resolves as-is,
+            # a root-relative one is anchored at ``root`` (portable across lanes).
+            if norm_spec_path(root, spec_raw) != spec.resolve():
+                continue
+            if record_digest == digest:
+                return record_file, record
     return None, None
 
 
@@ -1167,28 +1584,23 @@ def approved_scopes(
     ``scope`` fence (or with an invalid one) is still listed with ``scope=None``
     — it simply grants nothing (fail-closed).  Index/undeclared files and
     ``archive/**`` are filtered out by class and by location (GOV-3/GOV-7).
-    Records bind to a spec by digest; the recorded ``spec`` accepts both the
-    legacy absolute and the root-relative form (dual-accept, spec §3).
+    Both :func:`approval_dirs` are scanned; records bind to a spec by digest
+    and a record whose ``spec`` accepts both the legacy absolute and the
+    root-relative form (dual-accept, spec §3.1).  A stale repo-key record does
+    not mask a valid legacy one: only digest-matching records enter.
     """
-    base = approvals_dir_from(approvals_dir)
     out: dict[str, tuple[Path, Scope | None]] = {}
-    for record_file, record in _load_records(base / root_hash(root)):
-        del record_file  # deterministic order comes from the sorted spec list
-        spec_raw = record.get("spec")
-        record_digest = record.get("spec_sha256")
-        if not isinstance(spec_raw, str) or not isinstance(record_digest, str):
+    for record in _store_records(root, approvals_dir):
+        if record.malformed or record.sha256 is None:
             continue
-        # Dual-accept (spec §3.1): drop the legacy try/resolve in favour of the
-        # total normalizer; an unresolvable record just leaves ``root`` and is
-        # filtered out below.
-        spec = norm_spec_path(root, spec_raw)
+        spec = record.spec
         if not is_active_spec(root, spec):
             continue
         try:
             content = spec.read_bytes()
         except OSError:
             continue
-        if sha256_hex(content) != record_digest:
+        if sha256_hex(content) != record.sha256:
             continue
         try:
             text = content.decode("utf-8")
@@ -1516,6 +1928,218 @@ def freshness_model(root: Path) -> str:
     :class:`PolicyError` -- the caller surfaces it instead of guessing a model.
     """
     return read_kit_policy(root)["freshness"]["model"]
+
+
+# ---------------------------------------------------------------------------
+# Lane policy: ``kit-policy.lane`` (worktree-lanes-p0 §3.8)
+# ---------------------------------------------------------------------------
+
+#: Closed set of supported lane modes (``branch`` is only a legacy alias).
+LANE_MODES = ("none", "worktree")
+
+#: Deprecated ``lane.mode`` value accepted as ``worktree`` for one release.
+LANE_LEGACY_MODES = ("branch",)
+
+#: Documented lane defaults; ``.slim/worktrees`` is the kit's convention and is
+#: gitignored by ``spec-new`` (worktree-lanes-p0 §3.10).
+LANE_DEFAULT_PATH = ".slim/worktrees"
+LANE_DEFAULT_BRANCH = "spec/{slug}"
+
+
+def _lane_defaults() -> dict[str, str]:
+    """Fresh copy of the documented lane defaults (never shared mutable state)."""
+    return {
+        "mode": "none",
+        "path": LANE_DEFAULT_PATH,
+        "branch": LANE_DEFAULT_BRANCH,
+    }
+
+
+def _lane_invalid(reason: str, *, strict: bool) -> dict[str, str]:
+    """Invalid-lane result: raise in strict mode, otherwise report fail-open.
+
+    A broken *optional* lane policy must never brick retention, freshness or
+    approval; ``spec-status`` renders ``policy: lane=invalid`` and the
+    worktrees skill (``strict=True``) refuses.  Defaults are still returned so
+    a caller can print them.
+    """
+    if strict:
+        raise PolicyError(f"ARCH.md: invalid 'kit-policy.lane': {reason}")
+    return {
+        "mode": "invalid",
+        "path": LANE_DEFAULT_PATH,
+        "branch": LANE_DEFAULT_BRANCH,
+        "invalid": reason,
+    }
+
+
+def _lane_path_problem(value: object) -> str | None:
+    """Why ``lane.path`` is unsafe, or ``None`` when it is a safe POSIX rel path.
+
+    Rules (worktree-lanes-p0 §3.8): relative, no ``~``, ``..``, backslash, NUL,
+    empty or ``.`` components, and not under ``.slim/spec/``, ``verify/``,
+    ``.git/`` or ``docs/``.  ``git check-ignore`` and existence stay the
+    worktrees skill's job (lazy validation, no git call here).
+    """
+    if not isinstance(value, str):
+        return f"must be a string, got {type(value).__name__}"
+    if not value:
+        return "must not be empty"
+    if "\x00" in value:
+        return "must not contain NUL"
+    if "\\" in value:
+        return "must use POSIX separators (no backslash)"
+    if value.startswith("/"):
+        return "must be relative, not absolute"
+    if value.startswith("~"):
+        return "must not start with '~' (no home expansion)"
+    if value == ".":
+        return "must not be '.'"
+    parts = value.split("/")
+    if any(part in ("", ".") for part in parts):
+        return f"must not contain empty or '.' components: {value!r}"
+    if ".." in parts:
+        return f"must not contain '..': {value!r}"
+    if parts[0] in ("verify", ".git", "docs"):
+        return f"must not live under '{parts[0]}/'"
+    if len(parts) >= 2 and parts[0] == ".slim" and parts[1] == "spec":
+        return "must not live under '.slim/spec/'"
+    return None
+
+
+def _lane_branch_problem(value: object) -> str | None:
+    """Why ``lane.branch`` is not a usable template, or ``None``.
+
+    Shape check without invoking git (worktree-lanes-p0 §3.8): non-empty, must
+    contain ``{slug}``, no whitespace/control characters, no leading ``-``, no
+    ``..`` or ``@{``, no trailing ``.lock``, and no character
+    ``git check-ref-format --branch`` forbids.  The worktrees skill still runs
+    the real ``git check-ref-format --branch`` on the rendered name.
+    """
+    if not isinstance(value, str):
+        return f"must be a string, got {type(value).__name__}"
+    if not value:
+        return "must not be empty"
+    if "{slug}" not in value:
+        return "must contain the '{slug}' placeholder"
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return "must not contain whitespace or control characters"
+    if value.startswith("-"):
+        return "must not start with '-'"
+    if ".." in value:
+        return "must not contain '..'"
+    if "@{" in value:
+        return "must not contain '@{'"
+    if value.endswith(".lock"):
+        return "must not end with '.lock'"
+    if value.startswith("/") or value.endswith("/") or "//" in value:
+        return "must not start/end with '/' or contain '//'"
+    parts = value.split("/")
+    if any(part.startswith(".") or part.endswith(".") for part in parts):
+        return "must not contain a component starting or ending with '.'"
+    if any(part.endswith(".lock") for part in parts):
+        return "must not contain a '.lock' component"
+    forbidden = set("~^:?*[\\")
+    if any(ch in forbidden for ch in value):
+        return "must not contain characters git forbids in a ref (~^:?*[ or backslash)"
+    return None
+
+
+def lane_policy(root: Path, *, strict: bool = False) -> dict[str, str]:
+    """The project's lane policy, validated lazily (worktree-lanes-p0 §3.8).
+
+    Absent ``ARCH.md``/``kit-policy``/``lane`` returns the documented defaults
+    ``{"mode": "none", "path": ".slim/worktrees", "branch": "spec/{slug}"}``:
+    lanes are off unless a project opts in.  ``lane`` is read here and *not*
+    through :func:`read_kit_policy`, whose exact shape is frozen; a broken
+    retention/freshness value therefore does not affect the lane and a broken
+    lane does not affect retention/freshness/approval.
+
+    ``mode`` is ``none`` or ``worktree``; the deprecated ``mode: "branch"`` is
+    accepted as ``worktree`` and reported with a ``warning`` key.  An invalid
+    mode/path/branch raises :class:`PolicyError` when ``strict=True`` (the
+    worktrees skill) and otherwise returns
+    ``{"mode": "invalid", "path": <default>, "branch": <default>,
+    "invalid": <reason>}`` so ``spec-status`` can print
+    ``policy: lane=invalid`` + ``lane_error`` without aborting the report.
+    This function never creates, validates against git or removes a lane.
+    """
+    path = Path(root) / "ARCH.md"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return _lane_defaults()
+    except (OSError, UnicodeDecodeError) as exc:
+        return _lane_invalid(f"cannot read {path}: {exc}", strict=strict)
+    body = parse_fences(text).get(POLICY_FENCE)
+    if body is None:
+        return _lane_defaults()
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError as exc:
+        return _lane_invalid(
+            f"invalid 'kit-policy' JSON at line {exc.lineno} column {exc.colno}: {exc.msg}",
+            strict=strict,
+        )
+    if not isinstance(data, dict):
+        return _lane_invalid(
+            f"'kit-policy' body must be a JSON object, got {type(data).__name__}",
+            strict=strict,
+        )
+    lane = data.get("lane")
+    if lane is None:
+        return _lane_defaults()
+    if not isinstance(lane, dict):
+        return _lane_invalid(
+            f"'lane' must be a JSON object, got {type(lane).__name__}", strict=strict
+        )
+
+    errors: list[str] = []
+    warning: str | None = None
+    mode_value = "none"
+    raw_mode = lane.get("mode")
+    if raw_mode is not None:
+        if not isinstance(raw_mode, str):
+            errors.append(
+                f"'lane.mode' must be a string, got {type(raw_mode).__name__}"
+            )
+        elif raw_mode in LANE_LEGACY_MODES:
+            warning = (
+                f"lane.mode {raw_mode!r} is a deprecated alias for 'worktree'; "
+                "update the project policy"
+            )
+            mode_value = "worktree"
+        elif raw_mode in LANE_MODES:
+            mode_value = raw_mode
+        else:
+            errors.append(
+                f"'lane.mode' must be one of {list(LANE_MODES)}, got {raw_mode!r}"
+            )
+
+    path_value = LANE_DEFAULT_PATH
+    raw_path = lane.get("path")
+    if raw_path is not None:
+        problem = _lane_path_problem(raw_path)
+        if problem is not None:
+            errors.append(f"'lane.path' {problem}")
+        else:
+            path_value = str(raw_path)  # validated above: a safe POSIX string
+
+    branch_value = LANE_DEFAULT_BRANCH
+    raw_branch = lane.get("branch")
+    if raw_branch is not None:
+        problem = _lane_branch_problem(raw_branch)
+        if problem is not None:
+            errors.append(f"'lane.branch' {problem}")
+        else:
+            branch_value = str(raw_branch)  # validated above: a usable template
+
+    if errors:
+        return _lane_invalid("; ".join(errors), strict=strict)
+    result = {"mode": mode_value, "path": path_value, "branch": branch_value}
+    if warning is not None:
+        result["warning"] = warning
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -2364,6 +2988,10 @@ __all__ = [
     "FRESHNESS_MODELS",
     "HOME",
     "INDEX_TOKENS",
+    "LANE_DEFAULT_BRANCH",
+    "LANE_DEFAULT_PATH",
+    "LANE_LEGACY_MODES",
+    "LANE_MODES",
     "POLICY_FENCE",
     "RETENTION_VALUES",
     "SPEC_REL",
@@ -2377,6 +3005,9 @@ __all__ = [
     "ScopeReport",
     "active_specs",
     "approval_conflicts",
+    "approval_dirs",
+    "approval_record_name",
+    "approval_target_path",
     "approvals_dir_from",
     "approved_scopes",
     "atomic_write",
@@ -2395,19 +3026,28 @@ __all__ = [
     "find_root",
     "find_valid_approval",
     "freshness_model",
+    "git_common_dir",
+    "git_dir",
     "git_head",
+    "git_top_level",
+    "git_worktrees",
     "glob_match",
     "glob_regex",
     "is_active_spec",
     "is_ancestor",
     "is_archived_spec",
     "is_heavy_command",
+    "is_linked_worktree",
+    "lane_policy",
+    "legacy_approval_dirs",
     "norm_spec_path",
     "now_iso",
     "parse_fences",
     "parse_scope",
+    "project_roots",
     "read_kit_policy",
     "read_text",
+    "repo_key",
     "retention_for",
     "retention_problem",
     "root_hash",

@@ -45,8 +45,8 @@
 | `delivery.system` | `none`, `gitlab`, `github`, `custom` | какая внешняя система владеет issue/MR |
 | `delivery.issue_required` | `true`, `false` | требуется ли issue до исполнения |
 | `delivery.commit/push/merge` | `explicit` | kit не делает доставку сам |
-| `lane.mode` | `none`, `worktree`, `branch` | разрешён ли параллельный lane |
-| `lane.path` | POSIX-путь | где создавать worktree |
+| `lane.mode` | `none`, `worktree` | разрешён ли параллельный lane; `branch` — deprecated alias для `worktree` |
+| `lane.path` | POSIX-путь | где создавать worktree; по умолчанию `.slim/worktrees` |
 | `lane.branch` | шаблон с `{slug}` | имя ветки; проект может переопределить |
 | `docs.profile` | `none`, `draft`, `release` | когда разрешены stable docs |
 | `docs.roots` | список путей | где живёт публикуемая документация |
@@ -56,6 +56,18 @@
 `freshness.model` — **проектное** значение. Если проект (например,
 `optflow-seg`) объявляет `scope`, kit обязан использовать его, а не default
 `hybrid`: правила владельца важнее kit. `hybrid` не переопределяет проект.
+
+`lane` — **lazy** policy: отсутствие блока означает `mode: none` (lanes
+выключены); `spec-status` только показывает `policy: lane=none|worktree|invalid`
+(+`lane_error`) и не падает. `lane.mode: branch` — deprecated alias для
+`worktree` (warning на один релиз). `lane.path` обязан быть relative POSIX и не
+может жить под `.slim/spec/**`, `verify/**`, `.git/**`, `docs/**`; `lane.branch`
+обязан содержать `{slug}` и проходить `git check-ref-format --branch` после
+подстановки. Реальную проверку `git check-ignore`/`check-ref-format` и создание
+lane делает worktrees skill; `spec-status` ничего не создаёт. Если
+`mode: none`, skill отказывает в новом lane без явного решения человека.
+Правила `optflow-seg`/владельца проекта читаются раньше этого блока; kit не
+устанавливается и не редактирует `optflow-seg`.
 
 ## Правила конфликта
 

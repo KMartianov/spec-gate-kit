@@ -77,15 +77,28 @@ a broken block can never be mistaken for APPROVED/DONE (spec §3.8).
 ``--aging-days N`` (default 30) only moves the aging thresholds of the flags
 (spec §3.5).  Every report additionally carries ``age_days`` (first git commit
 of the spec, else its mtime), ``retention`` (header, else ``ARCH.md``
-``kit-policy``), ``flags`` and the project-wide ``orphans`` object -- additive
-keys, so the default human output and the JSON array shape do not change.
-``orphans`` is ``{"evidence": [...], "approvals": [...], "retired": [...]}``
-and is repeated in every report for backward compatibility: an approval record
-whose spec was retired into ``archive/**`` is *retired* (a sanctioned retire,
-GOV-6), kept apart from a genuine *orphan* (a missing/deleted spec,
-index/undeclared file or unattributable record).  ``--brief`` prints
-``orphans: evidence=N approval=M retired=R``.  Flags are per contract -- the
-project-level counts are never mirrored into every report:
+``kit-policy``), ``flags``, the project-wide ``orphans`` object and the lane
+identity -- additive keys, so the default human output and the JSON array shape
+do not change.  ``worktree`` adds ``kind`` (``main|linked|submodule|separate|
+unknown``), ``linked``, ``branch``, ``common_root``, ``worktree_top``,
+``project_root`` and ``main_project_root`` next to ``head``/``dirty``; the
+report also names the approval ``store`` (``repo|legacy|both|none``) and the
+``approval_store`` directory.  The worktree identity and the ``ARCH.md`` lane
+policy are computed **once** per invocation and passed to every report.
+
+``orphans`` is ``{"evidence": [...], "approvals": [...], "retired": [...],
+"other_worktree": [...]}`` and is repeated in every report for backward
+compatibility: an approval record whose spec was retired into ``archive/**`` is
+*retired* (a sanctioned retire, GOV-6), kept apart from a genuine *orphan* (a
+missing/deleted spec, index/undeclared file or unattributable record) and from
+``other_worktree`` -- a record whose spec is missing here but exists with the
+same bytes at the same project-relative path in another worktree of the clone
+(worktree-lanes-p0 §3.1).  ``--brief`` prints
+``orphans: evidence=N approval=M retired=R other-worktree=K`` plus
+``lane: main|linked|other`` and ``policy: lane=none|worktree|invalid`` (an
+invalid policy also prints ``lane_error`` and never aborts the report).  Flags
+are per contract -- the project-level counts are never mirrored into every
+report:
 
     retire-candidate   DONE and ``Retention: task``
     stale-approval     valid approval ``approved_at`` older than N and no
@@ -130,10 +143,10 @@ or the project's scope/head); an invalid policy is a clean exit-1 error.
 --spec S     slug or path; slug lookup covers the active *.md files in
              .slim/spec first, then .slim/spec/archive/**. An archive file
              reports role=spec, active=no and state null (no lifecycle).
---brief      portfolio view: root/head/dirty/freshness, one line per active
-             contract (state, approval, checks passing/total, flags, retention),
-             the index:/undeclared: notes and orphans: evidence=N approval=M
-             retired=R
+--brief      portfolio view: root/head/dirty/freshness, lane identity and the
+             ARCH.md lane policy, one line per active contract (state, approval,
+             checks passing/total, flags, retention), the index:/undeclared:
+             notes and orphans: evidence=N approval=M retired=R other-worktree=K
 --aging-days N
              aging threshold in days for the stale-approval/old-draft flags
              (default 30); it never changes the state or the default output
@@ -191,6 +204,152 @@ def under_spec_dir(root: Path, spec: Path) -> bool:
     except ValueError:
         return False
     return True
+
+
+# ---------------------------------------------------------------------------
+# Lane identity (worktree-lanes-p0 §3.1/§3.6) -- read-only, computed once
+# ---------------------------------------------------------------------------
+
+#: Variables that make git report a different repository than ``-C root``; the
+#: identity calls scrub them exactly like ``spec_scope``/the plugin do.
+_GIT_IDENTITY_ENV = ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+
+
+def _git_identity(root: Path, *args: str) -> str | None:
+    """One scrubbed, short-timeout ``git -C root`` call; ``None`` on any failure."""
+    env = {key: value for key, value in os.environ.items() if key not in _GIT_IDENTITY_ENV}
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(root), *args],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    value = proc.stdout.strip()
+    return value or None
+
+
+def _main_project_root(root: Path, tops: list[Path], top: Path | None) -> Path | None:
+    """``tops[0] / rel(root, top)`` -- the project path in the main checkout.
+
+    ``git worktree list --porcelain`` lists the main worktree first; the project
+    root inside it is that top plus ``rel(root, worktree top)``, so a gated
+    ``repo/sub/proj`` yields ``<main>/sub/proj`` (worktree-lanes-p0 §3.1).
+    ``None`` when git is unavailable or the root is not under its top level.
+    """
+    if not tops or top is None:
+        return None
+    try:
+        rel = os.path.relpath(root, top)
+    except (OSError, ValueError):
+        return None
+    if rel == os.curdir:
+        return tops[0]
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep) or os.path.isabs(rel):
+        return None
+    return tops[0] / rel
+
+
+def worktree_identity(root: Path) -> dict:
+    """The lane identity of one project root, computed once per invocation.
+
+    ``kind``: ``linked`` when the git dir differs from the common dir;
+    ``submodule`` when ``git rev-parse --show-superproject-working-tree`` is
+    non-empty; ``separate`` for a ``--separate-git-dir`` checkout (``.git`` is a
+    file, common == git); ``main`` when ``.git`` is a directory at the worktree
+    top; ``unknown`` when git is unavailable (bare repositories included).
+    ``linked`` is ``spec_scope.is_linked_worktree`` (the retire signal).  On a
+    bare/non-git root ``kind`` is ``unknown`` and every path/branch field except
+    ``project_root`` is ``None``.
+    """
+    root = root.resolve()
+    top = spec_scope.git_top_level(root)
+    if top is None:  # non-git or bare: no worktree identity to report
+        return {
+            "kind": "unknown",
+            "linked": False,
+            "branch": None,
+            "common_root": None,
+            "worktree_top": None,
+            "project_root": str(root),
+            "main_project_root": None,
+        }
+    common = spec_scope.git_common_dir(root)
+    gdir = spec_scope.git_dir(root)
+    tops = spec_scope.git_worktrees(root)
+    common_root = tops[0] if tops else None
+    linked = spec_scope.is_linked_worktree(root)
+    kind = "unknown"
+    if common is not None and gdir is not None:
+        if linked:
+            kind = "linked"
+        elif _git_identity(root, "rev-parse", "--show-superproject-working-tree"):
+            kind = "submodule"
+        elif (top / ".git").is_file():
+            kind = "separate"
+        elif (top / ".git").is_dir():
+            kind = "main"
+    main_root = _main_project_root(root, tops, top)
+    return {
+        "kind": kind,
+        "linked": linked,
+        "branch": _git_identity(root, "rev-parse", "--abbrev-ref", "HEAD"),
+        "common_root": str(common_root) if common_root is not None else None,
+        "worktree_top": str(top),
+        "project_root": str(root),
+        "main_project_root": str(main_root) if main_root is not None else None,
+    }
+
+
+def approval_store_fields(
+    root: Path, spec: Path, approvals_dir: Path
+) -> tuple[str, str]:
+    """``(store, approval_store)`` for one spec: ``repo|legacy|both|none``.
+
+    ``store`` counts the *valid* records (same resolved spec and digest) in the
+    repo-key store and in the legacy root-hash store of this root; ``both``
+    means both stores hold a matching version.  ``approval_store`` is the
+    repo-key directory, except when only a legacy record matched (then its
+    parent), as worktree-lanes-p0 §3.6 requires.
+    """
+    dirs = spec_scope.approval_dirs(root, approvals_dir)
+    repo_dir = dirs[0]
+    try:
+        digest: str | None = spec_scope.sha256_hex(spec.read_bytes())
+    except OSError:
+        digest = None
+    hits: list[Path] = []
+    if digest is not None:
+        for directory in dirs:
+            if not directory.is_dir():
+                continue
+            for record_file in sorted(directory.glob("*.json")):
+                try:
+                    data = json.loads(record_file.read_text(encoding="utf-8"))
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                    continue
+                if not isinstance(data, dict) or not isinstance(data.get("spec"), str):
+                    continue
+                if spec_scope.norm_spec_path(root, data["spec"]) != spec.resolve():
+                    continue
+                if data.get("spec_sha256") != digest:
+                    continue
+                hits.append(record_file)
+                break
+    in_repo = any(path.parent == repo_dir for path in hits)
+    in_legacy = any(path.parent != repo_dir for path in hits)
+    if in_repo and in_legacy:
+        return "both", str(repo_dir)
+    if in_repo:
+        return "repo", str(repo_dir)
+    if in_legacy:
+        return "legacy", str(next(path for path in hits if path.parent != repo_dir).parent)
+    return "none", str(repo_dir)
 
 
 def resolve_selector(root: Path, selector: str) -> Path:
@@ -369,7 +528,10 @@ def _dod_ids(spec: Path) -> set[str]:
 
 
 def collect_orphans(
-    root: Path, contracts: list[Path], approvals_dir: Path | None = None
+    root: Path,
+    contracts: list[Path],
+    approvals_dir: Path | None = None,
+    project_roots: list[Path] | None = None,
 ) -> dict[str, list[str]]:
     """Project-wide orphans: evidence ids owned by no spec and dead approvals.
 
@@ -380,7 +542,13 @@ def collect_orphans(
     index/undeclared file, a path outside the spec tree or an unattributable
     record.  ``retired`` is kept apart on purpose (spec §3.8): the recorded spec
     exists under ``.slim/spec/archive/**``, i.e. the sanctioned retire -- dead
-    by location, not an anomaly.
+    by location, not an anomaly.  ``other_worktree`` is the lane view
+    (worktree-lanes-p0 §3.1): a record whose spec is missing here but exists
+    with the same bytes at the same project-relative path in another worktree,
+    so a live lane approval is never mistaken for an orphan.
+
+    ``project_roots`` is the list ``spec_scope.project_roots(root)`` computed
+    once by ``main`` (a list of project roots, not worktree tops).
     """
     known: set[str] = set()
     for spec in contracts:
@@ -397,11 +565,14 @@ def collect_orphans(
             if path.stem not in known:
                 evidence.append((VERIFY_REL / path.name).as_posix())
 
-    buckets = spec_scope.classify_approval_records(root, approvals_dir)
+    buckets = spec_scope.classify_approval_records(
+        root, approvals_dir, project_roots=project_roots
+    )
     return {
         "evidence": evidence,
         "approvals": [str(record.path) for record in buckets["orphan"]],
         "retired": [str(record.path) for record in buckets["retired"]],
+        "other_worktree": [str(record.path) for record in buckets["other_worktree"]],
     }
 
 
@@ -445,6 +616,8 @@ def build_report(
     now: datetime.datetime | None = None,
     shared: dict[str, list[str]] | None = None,
     approvals_dir: Path | None = None,
+    worktree: dict | None = None,
+    lane: dict | None = None,
 ) -> dict:
     """One report, rendered by ``spec_scope.evidence_state`` (the one renderer).
 
@@ -454,6 +627,11 @@ def build_report(
     into a hard failure (spec §3.8).  ``freshness`` is the project's model
     (``hybrid`` default), so the verdict can be audited; an invalid policy
     raises ``PolicyError`` and ``main`` renders it as a clean error.
+
+    ``worktree`` is the identity computed once by ``main``
+    (``worktree_identity``); ``lane`` is the once-computed ``ARCH.md`` lane
+    policy.  Both are additive: the ``head``/``dirty`` keys keep their meaning
+    and a caller that passes neither gets the historical two-key dict.
     """
     spec = spec.resolve()
     stamp_now = now if now is not None else now_utc()
@@ -469,6 +647,32 @@ def build_report(
     state = spec_scope.evidence_state(root, spec, text, digest, head, approvals_dir)
     role = str(state["role"])
     active = bool(state["active"])
+    identity = dict(worktree) if worktree is not None else {}
+    identity["head"] = head
+    identity["dirty"] = dirty
+    identity.setdefault("kind", "unknown")
+    identity.setdefault("linked", False)
+    identity.setdefault("branch", None)
+    identity.setdefault("common_root", None)
+    identity.setdefault("worktree_top", None)
+    identity.setdefault("project_root", str(root))
+    identity.setdefault("main_project_root", None)
+    if state["approval_record"] is None:
+        # No approval applies here (no match, a non-contract or an archive): the
+        # store label is "none" and the path is the repo-key directory.
+        approved_store = "none"
+        approval_store = str(
+            spec_scope.approval_dirs(
+                root,
+                approvals_dir if approvals_dir is not None else spec_scope.APPROVALS_DIR,
+            )[0]
+        )
+    else:
+        approved_store, approval_store = approval_store_fields(
+            root,
+            spec,
+            approvals_dir if approvals_dir is not None else spec_scope.APPROVALS_DIR,
+        )
     report = {
         "state": state["state"] if role == "spec" and active else None,
         "spec": str(spec),
@@ -478,18 +682,28 @@ def build_report(
         "archived": bool(state["archived"]),
         "spec_sha256": digest,
         "approval_record": state["approval_record"],
+        "approval_store": approval_store,
+        "store": approved_store,
         "freshness": state["freshness"],
         "declared": declared_state(text) if text is not None else None,
         "scope": scope_payload(text),
-        "worktree": {"head": head, "dirty": dirty},
+        "worktree": identity,
         "checks": list(state["checks"]),
         "errors": list(state["errors"]),
         "derived_at": now_iso(),
         "age_days": spec_age_days(root, spec, stamp_now),
         "retention": None,
         "flags": [],
-        "orphans": {"evidence": [], "approvals": [], "retired": []},
+        "lane": dict(lane) if lane is not None else {},
+        "orphans": {
+            "evidence": [],
+            "approvals": [],
+            "retired": [],
+            "other_worktree": [],
+        },
     }
+    if lane is not None and lane.get("mode") == "invalid":
+        report["lane_error"] = lane.get("invalid", "")
     if role != "spec":
         return report  # index / undeclared: never a contract, no state, no dod
     report["retention"] = spec_scope.retention_for(root, text, on_policy_error="task")
@@ -555,8 +769,14 @@ def print_human(report: dict) -> None:
     )
     print(f"{'spec sha256':<11}: {report['spec_sha256'] if report['spec_sha256'] else '—'}")
     print(f"{'approval':<11}: {report['approval_record'] if report['approval_record'] else '—'}")
+    print(f"{'store':<11}: {report['store']}  {report['approval_store']}")
     worktree = report["worktree"]
-    print(f"{'worktree':<11}: head={worktree['head'] or '—'} dirty={worktree['dirty']}")
+    print(
+        f"{'worktree':<11}: head={worktree['head'] or '—'} dirty={worktree['dirty']} "
+        f"kind={worktree['kind']} branch={worktree['branch'] or '—'}"
+    )
+    if worktree.get("main_project_root") and worktree["kind"] == "linked":
+        print(f"{'main':<11}: {worktree['main_project_root']}")
     print(
         f"{'freshness':<11}: {report['freshness']} "
         "(ARCH.md kit-policy freshness.model; hybrid is the default)"
@@ -582,16 +802,35 @@ def print_brief(
     root: Path,
     reports: list[dict],
     non_contracts: list[tuple[str, Path]],
-    head: str | None,
-    dirty: bool,
+    identity: dict,
     orphans: dict[str, list[str]],
     freshness: str,
+    policy: dict,
 ) -> None:
-    """Portfolio view: one line per active contract plus the orphan counts."""
+    """Portfolio view: one line per active contract plus the orphan counts.
+
+    ``lane`` is ``main`` for the main checkout, ``linked`` for a linked worktree
+    and ``other`` for a submodule/``--separate-git-dir``/unknown identity;
+    ``policy`` is the ``ARCH.md`` lane policy (``lane=none|worktree|invalid``).
+    An invalid policy prints ``lane_error`` and never aborts the report.
+    """
     print(f"{'root':<7}: {root}")
-    print(f"{'head':<7}: {head or '—'}")
-    print(f"{'dirty':<7}: {'yes' if dirty else 'no'}")
+    print(f"{'head':<7}: {identity['head'] or '—'}")
+    print(f"{'dirty':<7}: {'yes' if identity['dirty'] else 'no'}")
     print(f"{'fresh':<7}: {freshness}")
+    if identity["linked"]:
+        lane = "linked"
+    elif identity["kind"] == "main":
+        lane = "main"
+    else:
+        lane = "other"
+    print(f"{'lane':<7}: {lane}")
+    mode = str(policy.get("mode", "none"))
+    print(f"{'policy':<7}: lane={mode}")
+    if mode == "invalid":
+        print(f"lane_error: {policy.get('invalid', 'invalid lane policy')}")
+    elif policy.get("warning"):
+        print(f"lane_warning: {policy['warning']}")
     contracts = 0
     for report in reports:
         if report["role"] == "spec" and report["active"]:
@@ -620,7 +859,8 @@ def print_brief(
             print(f"undeclared: {spec.name} (no status line)")
     print(
         f"orphans: evidence={len(orphans['evidence'])} "
-        f"approval={len(orphans['approvals'])} retired={len(orphans['retired'])}"
+        f"approval={len(orphans['approvals'])} retired={len(orphans['retired'])} "
+        f"other-worktree={len(orphans['other_worktree'])}"
     )
 
 
@@ -726,8 +966,15 @@ def main(argv: list[str]) -> int:
     head = spec_scope.git_head(root)
     dirty = spec_scope.tree_dirty(root)
     stamp_now = now_utc()
+    # Worktree identity and lane policy are invariant for the invocation: one
+    # git identity read and one ARCH.md read, passed to every report (§3.6).
+    identity = worktree_identity(root)
+    identity["head"] = head
+    identity["dirty"] = dirty
+    policy = spec_scope.lane_policy(root)
+    roots = spec_scope.project_roots(root)
     contracts, indexes, undeclared = spec_scope.specs_and_indexes(root)
-    orphans = collect_orphans(root, contracts, approvals_dir)
+    orphans = collect_orphans(root, contracts, approvals_dir, roots)
     shared = shared_writer_specs(root, contracts)
 
     if explicit_spec is not None:
@@ -753,6 +1000,8 @@ def main(argv: list[str]) -> int:
                 now=stamp_now,
                 shared=shared,
                 approvals_dir=approvals_dir,
+                worktree=identity,
+                lane=policy,
             )
             for spec in selected
         ]
@@ -762,17 +1011,19 @@ def main(argv: list[str]) -> int:
         die(str(exc))
     for report in reports:
         # Project-wide view, repeated in every report (backward compatible);
-        # ``retired`` is the sanctioned-retire bucket, kept apart from orphans.
+        # ``retired`` is the sanctioned-retire bucket, kept apart from orphans,
+        # and ``other_worktree`` is a live approval of another worktree (§3.1).
         report["orphans"] = {
             "evidence": list(orphans["evidence"]),
             "approvals": list(orphans["approvals"]),
             "retired": list(orphans["retired"]),
+            "other_worktree": list(orphans["other_worktree"]),
         }
 
     if as_json:
         print(json.dumps(reports, ensure_ascii=False, indent=2))
     elif brief:
-        print_brief(root, reports, non_contracts, head, dirty, orphans, model)
+        print_brief(root, reports, non_contracts, identity, orphans, model, policy)
     else:
         if not reports:
             print("active contracts: none")

@@ -934,3 +934,82 @@ def test_env_approvals_dir_fallback(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert archive_path(spec).is_file()
+
+
+# ---------------------------------------------------------------------------
+# Lane policy: --in-lane names a genuine linked worktree, nothing else (§3.7)
+# ---------------------------------------------------------------------------
+
+
+def test_in_lane_in_the_main_checkout_is_refused_before_the_state(
+    tmp_path: Path,
+) -> None:
+    """A draft in main with --in-lane: the flag is named, never the DONE state."""
+    root = make_repo(tmp_path)  # alpha is a draft: DONE would also refuse
+    approvals = tmp_path / "approvals"
+    spec = root / ".slim" / "spec" / "alpha.md"
+
+    result = run(root, approvals, "alpha", "--in-lane")
+
+    assert result.returncode == 2
+    assert "--in-lane" in result.stderr
+    assert "not one" in result.stderr or "not a linked worktree" in result.stderr
+    assert "not DONE" not in result.stderr
+    assert spec.is_file() and not archive_path(spec).exists()
+
+
+def test_in_lane_in_the_main_checkout_is_refused_even_when_done(tmp_path: Path) -> None:
+    root, spec, approvals = make_done(tmp_path)
+
+    result = run(root, approvals, "alpha", "--in-lane")
+
+    assert result.returncode == 2
+    assert "--in-lane" in result.stderr
+    assert spec.is_file() and not archive_path(spec).exists()
+
+
+def test_linked_refusal_names_the_main_project_root(tmp_path: Path) -> None:
+    main = make_repo(tmp_path, name="main")
+    lane = tmp_path / "lane"
+    git(main, "worktree", "add", "-q", "--detach", str(lane), "HEAD")
+    approvals = tmp_path / "lane-approvals"
+    spec = lane / ".slim" / "spec" / "alpha.md"
+    approve_and_pass(lane, approvals, spec)
+
+    refused = run(lane, approvals, "alpha")
+
+    assert refused.returncode == 2
+    assert "linked worktree" in refused.stderr
+    assert "--in-lane" in refused.stderr
+    assert str(main.resolve()) in refused.stderr  # the main project root, not the top
+    assert "merged" in refused.stderr  # the retire policy is stated
+    assert spec.is_file() and not archive_path(spec).exists()
+
+
+def test_subproject_lane_archives_inside_the_project_root(tmp_path: Path) -> None:
+    """A lane of ``repo/sub/proj`` archives in ``<lane>/sub/proj/.slim/spec``."""
+    main = make_repo(tmp_path, name="main")
+    sub = main / "sub" / "proj"
+    write_spec(sub, "alpha")
+    commit_all(main)
+    lane = tmp_path / "lane"
+    git(main, "worktree", "add", "-q", "-b", "lane/sub", str(lane))
+
+    lane_project = lane / "sub" / "proj"
+    lane_spec = lane_project / ".slim" / "spec" / "alpha.md"
+    assert lane_spec.is_file()
+    approvals = tmp_path / "lane-approvals"
+    approve_and_pass(lane_project, approvals, lane_spec)
+    assert spec_scope.contract_state(lane_project, lane_spec, approvals) == "DONE"
+    assert spec_scope.is_linked_worktree(lane_project) is True
+
+    result = run(lane_project, approvals, "alpha", "--in-lane")
+
+    assert result.returncode == 0, result.stderr
+    archive = lane_project / ".slim" / "spec" / "archive" / "alpha.md"
+    assert archive.is_file()
+    assert not lane_spec.exists()
+    # Branch-local and project-scoped: nothing is archived at the lane worktree
+    # top, and main keeps its own active copy for the post-merge retire.
+    assert not (lane / ".slim" / "spec" / "archive" / "alpha.md").exists()
+    assert (main / "sub" / "proj" / ".slim" / "spec" / "alpha.md").is_file()

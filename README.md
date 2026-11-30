@@ -1,6 +1,6 @@
 # spec-gate-kit — переносимый комплект управления спецификациями для OpenCode
 
-**Версия `0.6.0` · состояние контрактов — `config/bin/spec-status` · ревизии — `git log`**
+**Версия `0.7.0` · состояние контрактов — `config/bin/spec-status` · ревизии — `git log`**
 
 **Что это.** Самодостаточный набор механики «запрета кода без одобренной
 спецификации» для агентных сессий OpenCode: плагин Zero-Code Gate, CLI жизненного
@@ -32,9 +32,9 @@
 | `.slim/spec/` | контракты самого кита, `notes/`, `archive/` | активные и архивные контракты — `config/bin/spec-status --brief`; очередь и назначение — `.slim/spec/ROADMAP.md` (индекс, не контракт); `notes/` — аудит |
 | `verify/` | DoD-evidence прогонов (`<id>.json`, schema v3) | **доказательство, не мусор**; число файлов не фиксируется |
 | `examples/` | сквозные примеры контрактов | `minimal/` (см. `examples/README.md`) |
-| `VERSION` | semver кита | `0.6.0` |
+| `VERSION` | semver кита | `0.7.0` |
 | `CHANGELOG.md` | история изменений | Keep a Changelog |
-| `DEBT.md` | отложенный supply-долг | file↔dir, lockfile, Napalm adapter, `--empty-trash`, concurrency, case-insensitive paths |
+| `DEBT.md` | отложенный долг | supply: file↔dir, lockfile, Napalm, `--empty-trash`, concurrency, case-insensitive; lanes: namespaced evidence, cross-lane id merge, removed-lane legacy, path/preflight follow-ups |
 | `install.sh` | managed-supply installer: plan / apply / verify / adopt | bash ≥ 4.4; plan по умолчанию; см. §3 |
 | `.github/workflows/ci.yml` | CI: pytest + `node --test` + manifest + чекеры + `install` + install-smoke | см. §3 |
 | `.gitignore` | игнор кэшей (`__pycache__/`, `.pytest_cache/`, `.serena/`, `.spec-gate-kit/`) | `verify/**` **не** игнорируется — см. §5 |
@@ -46,38 +46,37 @@ LOC здесь не фиксируются (они гниют): `wc -l <path>` �
 
 | Путь | Что это |
 |---|---|
-| `config/plugins/spec-gate.ts` | Сам гейт: `tool.execute.before`, trust anchors (literal + canonical), raw-`..`/symlink пути, gate-control, allow/block, аудит-JSONL |
-| `config/plugins/__tests__/spec-gate.test.ts` | Тесты гейта (`node --test`), включая raw `..`, symlinked anchors, gate-control |
-| `config/bin/spec-approve` | Одобрение контракта человеком: truthful `unchanged`/`recorded`/`needs-record`, `--restamp` с diff, `claimed_stamp` (audit), conflict-чек против valid approvals |
-| `config/bin/spec-revoke` | Отзыв одобрения (ревертит статус; удаляет записи только отозванных спек) |
-| `config/bin/spec-status` | `INTAKE → … → DONE`, read-only, multi-spec, `--json`, `--brief/--aging-days`, `--approvals-dir`/env; freshness model, `algo`/`s.dirty`/`stale_reason`; `INVALID` — exit 1 |
-| `config/bin/spec-retire` | `DONE → archive/**` без удаления, policy-aware (`hybrid`/`scope`/`head`); печатает исчезающий `deny`-set; `--done`/`--force` взаимоисключающие |
-| `config/bin/spec-new` | Скаффолд проекта: спека, `.slim/drafts/`, Diátaxis-дерево, `docs/adr/`, README, `.gitignore`, `git init` |
-| `config/bin/dod-run` | Исполнение `dod`-чеков → `verify/<id>.json` (v3: `scope_digest_algo`, `scope_dirty`); требует валидный approval, store фиксирован, TOCTOU-проверка digest |
+| `config/plugins/spec-gate.ts` | Сам гейт: `tool.execute.before`, trust anchors (literal + canonical), raw-`..`/symlink пути, linked-worktree fail-closed root, gate-control, allow/block, аудит-JSONL |
+| `config/plugins/__tests__/spec-gate.test.ts` | Тесты гейта (`node --test`), включая raw `..`, symlinked anchors, linked worktrees, gate-control |
+| `config/bin/spec-approve` | Одобрение человеком: truthful `unchanged`/`recorded`/`needs-record`, `--restamp` diff, `claimed_stamp`; repo-scoped/content-addressed records + `--migrate-approvals`/`--prune-legacy` |
+| `config/bin/spec-revoke` | Отзыв: project-relative по repo-key + legacy stores, чистит пустые legacy-каталоги |
+| `config/bin/spec-status` | `INTAKE → … → DONE`, `--brief/--aging-days`, `--approvals-dir`; freshness + worktree kind/lane policy/store/`other_worktree`; `INVALID` — exit 1 |
+| `config/bin/spec-retire` | `DONE → archive/**`, policy-aware; `--in-lane` only in a genuine linked worktree; печатает `deny` |
+| `config/bin/spec-new` | Скаффолд: спека, `.slim/drafts/`, `.slim/worktrees/` + `.slim/worktrees.json` ignore, Diátaxis, `docs/adr/`, README, `.gitignore`, `git init` |
+| `config/bin/dod-run` | Исполнение `dod`-чеков → `verify/<id>.json` (v3); approval + fixed store + TOCTOU |
 | `config/bin/docs-lint` | Линт контрактов: статус, `scope`, ADR-ссылки, коллизии `dod.id` |
 | `config/bin/spec-preflight` | Read-only pre-approval линт: deny-shadow, no-git/pattern warning, dod-history, policy, heavy-дубли |
-| `config/bin/wave-run` | Волна по контрактам; `--execute` гоняет representative через sibling `dod-run`, затем пишет member evidence v3 с guard; store фиксирован |
+| `config/bin/wave-run` | Волна; `--execute` representative через sibling `dod-run`, member evidence v3 с guard; fixed store |
 | `config/bin/gate-off`, `config/bin/gate-on` | Локальный escape hatch (`<root>/.slim/GATE-OFF`) — только человеку |
-| `config/bin/spec_scope.py` | `scope`/glob, strict `dod` ids, `approval_conflicts`, единый `evidence_state`; `freshness_model`, `scope_digest`, `scope_dirty`, `is_ancestor` |
+| `config/bin/spec_scope.py` | `scope`/glob, `dod`, `approval_conflicts`, `evidence_state`; `repo_key`/`approval_dirs`/`is_linked_worktree`, `lane_policy`, freshness |
 | `config/tools/gov/check_portability.py` | Исполняемый чекер портируемости: `paths` / `config` / `install` (stdlib); `install` = target `kit.py verify` + completeness + receipt + independent hash |
 | `config/tools/gov/kit.py` | CLI managed supply: `build/plan/apply/verify/adopt`, schema v2; default selection from installed; `--select` one-shot; exit 0/1/2/3 |
 | `config/tools/gov/kit_manifest.py` | Payload-only schema v2, v1 legacy reader, selection/identity/state, atomic apply, manifest last |
 | `config/tools/gov/scope_vectors.json` | Вектор-кейсы glob-семантики `scope` |
 
-**Тесты CLI** — `config/bin/tests/*.py` (18 файлов; число строк не фиксируется):
+**Тесты CLI** — `config/bin/tests/*.py` (19 файлов; число строк не фиксируется):
 `test_audit_verify.py`, `test_docs_lint.py`, `test_dod_run.py`, `test_freshness.py`,
 `test_gate_marker.py`, `test_kit_install.py`, `test_kit_manifest.py`,
 `test_kit_supply.py`, `test_portable_paths.py`, `test_scope_parity.py`,
 `test_spec_approve.py`, `test_spec_new.py`, `test_spec_preflight.py`,
 `test_spec_retire.py`, `test_spec_revoke.py`, `test_spec_status.py`,
-`test_wave_run.py`, `test_wave_run_real_dod.py`.
+`test_wave_run.py`, `test_wave_run_real_dod.py`, `test_worktree_lanes.py`.
 
 Остальное в `config/`:
 `templates/{spec-template,adr-template,ARCH}.md`,
 `command/{spec-approve,spec-retire}.md` (слэш-команды TUI),
-`oh-my-opencode-slim/*_append.md` (10 ролей),
-`skills/**` (16 skill directories; `skills` pack),
 `oh-my-opencode-slim/*_append.md` (10 ролей; `agents` pack),
+`skills/**` (16 dirs incl. `worktrees`, `verification-planning`; `skills` pack),
 `AGENTS.md` (доктрина), снапшоты `opencode.json`, `oh-my-opencode-slim.json`,
 `cli.json`, `tui.json`, `dcp.jsonc`. Снапшоты и `ARCH.md` — **project-owned**
 примеры/шаблоны, установщик их не ставит и не перезаписывает.
@@ -121,8 +120,9 @@ LOC здесь не фиксируются (они гниют): `wc -l <path>` �
   `--force`.
 - **Одобрение — только человек.** `spec-approve` флипает статусную строку в
   `approved`, ставит штамп и хэширует **пост-флип** байты в
-  `~/.local/share/opencode/approvals/<sha256(root)[:16]>/<16hex>-<slug>.json`
-  (`<16hex>` — `sha256(absolute spec path)[:16]`). `unchanged` печатается только
+  `~/.local/share/opencode/approvals/<repo_key>/<sha256(rel_spec)[:16]>-<sha256(bytes)[:16]>-<slug>.json`
+  (repo-key = common dir + project subpath; legacy root-key читается dual-accept;
+  см. §2 Worktree lanes). `unchanged` печатается только
   при валидной записи, чей `spec_sha256` совпадает с текущими байтами; запись и
   `approved_at` при этом не меняются. Правка одобренной спеки аннулирует запись:
   обычный `spec-approve` откажется (exit 2) и покажет `previous_sha256`,
@@ -238,13 +238,65 @@ LOC здесь не фиксируются (они гниют): `wc -l <path>` �
   `scope_dirty` и `stale_reason`; `spec-retire --done` работает после коммита
   evidence под `hybrid`, а `spec-approve --all` такой DONE пропускает.
 
-- **Кто что может.** Агентам: `spec-new`, `spec-status` (`--brief`,
-  `--aging-days`, `--approvals-dir`; freshness/`stale_reason`), `spec-retire
+### Worktree lanes (0.7.0)
+
+- **Repo-scoped approvals.** Store — `<approvals>/<repo_key>/`, где
+  $\operatorname{repoKey}(r) = \operatorname{SHA256}\bigl(\operatorname{realpath}(\operatorname{gitCommonDir}(r)) \;\|\; \texttt{0x00} \;\|\; \operatorname{rel}(r,\operatorname{gitTopLevel}(r))\bigr)[:16]$
+  (`rel="."→""`, fallback `root_hash`). Main и каждый lane
+  одного проекта делят store; два gated-подпроекта одного репозитория и клоны —
+  нет. Readers additionally scan the legacy root-key store (repo-key wins). New
+  records write repo-key with root-relative `spec` and content-addressed name
+  `<sha256(rel_spec)[:16]>-<sha256(bytes)[:16]>-<slug>.json`; normal approval
+  removes only the same spec+digest inside repo-key, never another version or a
+  legacy record.
+- **Migration/revoke.** `spec-approve --migrate-approvals` — human-only,
+  copy-only, сохраняет `approved_at`/additive fields; `--prune-legacy` удаляет
+  только перенесённый legacy-source; сканирует legacy текущего project root
+  (main или lane), идемпотентен, stale-запись не мигрирует. `spec-revoke`
+  сопоставляет project-relative и удаляет из repo-key **и** всех достижимых
+  legacy-stores, чистит пустые legacy-каталоги и предупреждает о нескольких
+  stores/запуске из lane; lane, удалённый до cleanup, оставляет недостижимый
+  legacy (см. §6).
+- **`spec-status`.** `worktree.kind/linked/branch/common_root/worktree_top/
+  project_root/main_project_root`, `store=repo|legacy|both|none`,
+  `orphans.other_worktree`, `lane: main|linked|other` и
+  `policy: lane=none|worktree|invalid` + `lane_error`; `--brief` печатает
+  lane/policy и `other-worktree=K`.
+- **`spec-retire`.** Использует `is_linked_worktree` (common != git). В
+  настоящем lane без `--in-lane` — exit 2 с main project root; `--in-lane`
+  допустим только в lane (в main — отказ до проверки state); архив —
+  `<project_root>/.slim/spec/archive/`, для подпроекта lane это
+  `<lane>/sub/proj/.slim/spec/archive/`.
+- **Plugin.** На `.git`-boundary `spec-gate.ts:findRoot` возвращает linked
+  worktree даже без `.slim/spec` → fail-closed `no-approval`. Для top-level lane
+  writable остаётся `.slim/spec/**`; для subproject lane — `<lane>/<rel>/.slim/spec/**`.
+  Если этот вложенный project spec dir отсутствует целиком, fail-closed root —
+  lane top, и вложенный путь тоже блокируется: lane не tool-fixable, recreate
+  из approved commit или bash/human. Submodule/`--separate-git-dir` сохраняют
+  boundary; Python CLI `spec_scope.find_root` остаётся spec-directory-based.
+- **Policy/skill.** `ARCH.md` `kit-policy.lane.mode=none|worktree` (legacy
+  `mode: branch` — deprecated alias), `path`, `branch`; валидация lazy,
+  `spec-status` показывает invalid без падения. `lane.path` не может быть
+  absolute/`~`/`..`/backslash и не может жить под `.slim/spec/**`, `verify/**`,
+  `.git/**`, `docs/**`; `branch` обязан содержать `{slug}`. `worktrees` skill
+  читает policy, требует migration/approval precondition,
+  `git check-ignore`/`check-ref-format`, один контракт на lane, merge-time
+  `docs-lint`, migrate/prune до удаления lane и **не** запускает
+  `git worktree add/remove/merge` автоматически. `optflow-seg` не
+  устанавливается и не редактируется; его advisor/workflow rules важнее
+  kit-политики.
+- **`spec-new`.** Добавляет `.slim/worktrees/` и `.slim/worktrees.json` в
+  labeled ignore block (идемпотентно, сохраняя custom `.gitignore`); сам
+  каталог не создаёт.
+
+- **Кто что может.** Агентам: `spec-new`, `spec-status` (`--brief`,  `--aging-days`, `--approvals-dir`; freshness/`stale_reason`), `spec-retire
   --done` (DONE/non-standing; under `hybrid` after the evidence commit),
-  `dod-run`, `docs-lint`, `spec-preflight`, `wave-run`. Только человеку:
-  `spec-approve` (`--restamp`, `--record-missing`, `--include-done`),
-  `spec-revoke`, `spec-retire --force`/standing, `gate-off`/`gate-on`,
-  `/spec-approve` и `/spec-retire` в TUI.
+  `dod-run`, `docs-lint`, `spec-preflight`, `wave-run`, `spec-approve --list`
+  (read-only). Только человеку: `spec-approve` (write modes;
+  `--restamp`, `--record-missing`, `--include-done`,
+  `--migrate-approvals`/`--prune-legacy`), `spec-revoke`,
+  `spec-retire --force`/standing, `gate-off`/`gate-on`, `/spec-approve` и
+  `/spec-retire` в TUI.
 
 ---
 
@@ -325,8 +377,8 @@ bash install.sh --target DIR --apply --replace bin/spec-status --backup
   **не** редактирует `opencode.json` принимающего проекта; после установки —
   рестарт OpenCode.
 
-CI (`.github/workflows/ci.yml`) гоняет pytest, node-тесты, `kit.py build
---check`, `docs-lint`, portability `config`/`paths`, read-only
+CI (`.github/workflows/ci.yml`) гоняет pytest, node-тесты,
+`kit.py build --check`, `docs-lint`, portability `config`/`paths`, read-only
 `spec-preflight`, `check_portability.py install` (temp target, receipt и
 completeness) и install-smoke (`install.sh` plan/apply/verify).
 
@@ -341,10 +393,10 @@ completeness) и install-smoke (`install.sh` plan/apply/verify).
 | `файл:line` | Что заменить |
 |---|---|
 | `config/command/spec-approve.md:9` | Абсолютный путь в `!`-строке TUI-команды — на путь целевой машины. **Правит только человек**: файл лежит в `deny`-зоне `config/command/**`, агент писать в него не вправе (GOV-2). |
-| `config/AGENTS.md:566,568` | Пути Python-окружения (`~/ml_base/.venv`, `uv pip …`) |
-| `config/AGENTS.md:569,571` | Локальные проекты/conda (`~/Projects/…`, `~/.conda/envs/…`) |
-| `config/AGENTS.md:352-363` | Таблица моделей/ролей (`opencode-go/*`) и их варианты |
-| `config/AGENTS.md:406-410` | Таблица councillors (`@council`) |
+| `config/AGENTS.md:618,620` | Пути Python-окружения (`~/ml_base/.venv`, `uv pip …`) |
+| `config/AGENTS.md:621,623` | Локальные проекты/conda (`~/Projects/…`, `~/.conda/envs/…`) |
+| `config/AGENTS.md:353-364` | Таблица моделей/ролей (`opencode-go/*`) и их варианты |
+| `config/AGENTS.md:407-411` | Таблица councillors (`@council`) |
 | `config/opencode.json:5` | `permission.external_directory` (`*` deny, `~/Projects/**`, `/tmp/opencode/**`) — под вашу машину. Каталоги живой конфигурации OpenCode сюда добавлять **нельзя**. |
 | `config/opencode.json:318` | MCP `serena` (`command`) — бинарь берётся из `$PATH` |
 | `config/opencode.json:329` | MCP `jupyter` (`JUPYTER_URL`, `JUPYTER_TOKEN`) |
@@ -399,9 +451,13 @@ policy. Решение и формула зафиксированы в
 `docs/**` не создавался.
 
 **Не решено (честно).**
-- **Worktree — вне 0.6.0.** Worktree lanes, repo-scoped approvals и namespaced
-  evidence (`verify/<slug>/<id>.json`) остаются отдельными контрактами;
-  `managed-supply-fix-p0` отгружен в 0.6.0.
+- **Namespaced evidence / cross-lane id merge — вне 0.7.0.** `verify/<id>.json`
+  остаётся плоским; один контракт ведётся в одном lane, но два lane могут
+  независимо завести один DoD id до merge. После merge `docs-lint` обязателен;
+  коллизию лечат переименованием id и повторным DoD, не удалением evidence.
+- **Removed-lane legacy — 0.7.0.** `spec-revoke`/`--migrate-approvals
+  --prune-legacy` видят legacy-store только существующего lane: удалённый до
+  cleanup lane оставляет недостижимую запись. Детали — `DEBT.md`.
 - **Supply debt — 0.6.0.** File→dir restructure (explicit refusal), lockfile
   policy, Napalm adapter, `--empty-trash`, concurrency lock и case-insensitive
   paths не реализованы; см. `DEBT.md`.
@@ -421,7 +477,7 @@ policy. Решение и формула зафиксированы в
 
 ## 6. Честные ограничения
 
-- Гейт даёт **трение и аудит-след**, не безопасность. 0.6.0 сохраняет
+- Гейт даёт **трение и аудит-след**, не безопасность. 0.7.0 сохраняет
   **tool-path trust** для собственных якорей гейта: `write`/`edit`/MCP-writer
   больше не подменяют approval-запись, плагин, human-only CLI и audit-журнал
   (`trust-anchor`), а также не правят `GATE-OFF`/`ARCH.md` (`gate-control`). Но
@@ -436,10 +492,11 @@ policy. Решение и формула зафиксированы в
   `scope` — project-policy override с известным риском research M4/H2, **не**
   заявление о safety-equivalence глобальному cert. Same-uid и `bash` остаются
   вне гарантий.
-- **0.6.0 не трогает gate/freshness/evidence** и не реализует worktree lanes,
-  repo-scoped approvals, namespaced evidence или docs lifecycle. Supply-specific
-  долг (file→dir, lockfile, Napalm adapter, `--empty-trash`, concurrency,
-  case-insensitive) — в `DEBT.md`.
+- **0.7.0 не меняет freshness/evidence/supply-схему** и не реализует
+  namespaced evidence, `spec-lane` CLI или автоматические
+  `git worktree add/remove/merge`. Плоский `verify/<id>.json` и cross-lane
+  same-id merge остаются остаточным риском; удалённый до cleanup lane оставляет
+  недостижимый legacy. Детали — `DEBT.md`.
 - **Что гейт не держит.** Вложенный `.git` под gated root создаёт намеренную
   repo-границу и может работать как agent-writable off-switch (`findRoot`
   останавливается на `.git`); непокрытая конфигурация (`opencode.json`,
@@ -457,14 +514,15 @@ policy. Решение и формула зафиксированы в
 - **Политика (d)-lite.** `verify/**` трекается как доказательство прогонов DoD
   (schema v3): «релиз — это релиз только после `git push`». Удалённый репозиторий —
   граница доверия; локальный `.git` перезаписываем тем же пользователем.
-- **Одобрения host-local.** Записи одобрений
-  (`~/.local/share/opencode/approvals/<rootHash>/<16hex>-<slug>.json`, где
-  `rootHash = sha256(str(root))[:16]`, а `<16hex> = sha256(absolute spec path)[:16]`)
-  привязаны к абсолютному пути корня проекта и к абсолютному пути спеки в имени
-  файла. Клон или перемещение репозитория ⇒
-  одобрения не видны ⇒ контракт в `SPEC_DESIGN`. Восстановление — только
-  человеком: `~/.config/opencode/bin/spec-approve --all`. Портируемый артефакт —
-  `verify/**`: поле `spec` хранится root-relative (POSIX), чтение dual-accept
+- **Одобрения host-local и repo-scoped.** Записи одобрений живут в
+  `<approvals>/<repo_key>/`, где `repo_key` включает common dir и project subpath;
+  `spec` в записи root-relative, имя content-addressed. Main и lanes одного
+  проекта делят store; клон/перемещение репозитория и другой gated-подпроект —
+  нет. Legacy root-key читается dual-accept; `--migrate-approvals` (copy-only,
+  human-only) переносит legacy в repo-key, `--prune-legacy` удаляет только
+  source. Клон или перемещение ⇒ одобрения не видны ⇒ `SPEC_DESIGN`.
+  Восстановление — только человеком: `spec-approve --all`/`--migrate-approvals`.
+  Портируемый артефакт — `verify/**`: поле `spec` хранится root-relative (POSIX), чтение dual-accept
   (legacy-абсолютный + относительный), первичная идентичность — `spec_sha256`.
   Проверяется только совпадение `sha256` байтов спеки: approval-файл,
   записанный в обход tool-гейта (shell), ничем не отличается от человеческого.

@@ -10,15 +10,27 @@ is revoked (``--all`` is the explicit alias).  The tool removes the approval
 record(s) that belong to the selected spec(s) and flips the spec status line
 back to ``draft``, dropping the ``- **Утверждено:**`` line.
 
-A record belongs to a spec iff its resolved ``spec`` path equals the resolved
-target spec -- **never** by filename.  Readers (``spec_scope.find_valid_approval``)
-match a record by the ``spec`` path plus ``spec_sha256`` of the current bytes; a
-record left behind for another spec is simply ignored, while deleting a foreign
-record would silently block that spec (no-approval).
+Records are **repository-scoped** (worktree-lanes-p0 §3.1/§3.4).  One project
+root has a shared repo-key store (read and written by main and every linked
+worktree) plus a legacy root-hash store, and every *existing* worktree of the
+clone has a legacy store of its own.  A record belongs to a spec iff its
+``spec`` field, resolved **relative to the project root that owns its store**,
+equals the target's project-relative path -- **never** by filename and never by
+absolute path.  That is what lets a revoke from main remove a pre-contract lane
+record (which stores an absolute lane path) and a revoke from a lane remove a
+main legacy record: absolute equality would miss both.  Deleting a record of a
+different spec silently blocks that spec (no-approval), so nothing else is ever
+touched.
 
-Reverting changes the spec bytes, so any ``verify/*.json`` evidence (GOV-4) for
-that spec becomes stale and the derived state drops (DONE -> VERIFY).  Evidence
-is never deleted here.
+After a revoke the store holds no valid record for the spec's current bytes, so
+the gate is ``no-approval`` until a human re-approves.  Reverting changes the
+spec bytes, so any ``verify/*.json`` evidence
+(GOV-4) for that spec becomes stale and the derived state drops
+(DONE -> VERIFY).  Evidence is never deleted here.
+
+Because the deletion is repo-wide by design, the tool warns when the target has
+records in more than one store (or several byte versions) and when it runs in a
+linked worktree, where the record it removes is shared with main.
 
 The project root is the nearest ancestor containing ``.slim/spec`` (the walk
 stops at a ``.git`` boundary, ``$HOME`` and ``/``).
@@ -35,6 +47,7 @@ import json
 import os
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -51,9 +64,12 @@ USAGE = """Usage:
                 [--approvals-dir PATH] [--help]
 
 Remove the approval record(s) that belong to a spec and return it to ``draft``.
-A record belongs to a spec iff its resolved ``spec`` path equals the resolved
-target spec (matched by path, never by filename); records of other specs are
-left byte-identical.
+A record belongs to a spec iff its ``spec`` field, resolved relative to the
+project root that owns the record's store, equals the target's
+project-relative path (never by filename, never by absolute path); records of
+other specs are left byte-identical.  The repo-key store and every legacy
+root-hash store of the clone's existing worktrees are searched, so a revoke
+from main also removes a pre-contract lane record and vice versa.
 
 Target:
   <slug>            a spec slug; resolved as cwd/<slug>, cwd/.slim/spec/<slug>,
@@ -66,7 +82,8 @@ Modes/flags:
   --all             alias for the no-argument default: revoke every active
                     contract of the current project's root
   --list            read-only preview: print the specs that would be revoked and
-                    the approval records that exist; writes nothing
+                    every matching record, grouped by store (``repo`` and
+                    ``root_hash(<project>)``); writes nothing
   --approvals-dir PATH
                     approvals store to read AND delete from (env fallback:
                     OPENCODE_APPROVALS_DIR); default ~/.local/share/opencode/approvals
@@ -142,12 +159,66 @@ def expand_hit(hit: Path) -> list[Path]:
     return [hit.resolve()]
 
 
-def load_records(rec_dir: Path) -> list[tuple[Path, dict | None, Path | None]]:
-    """Return ``(record_file, record_or_None, resolved_spec_or_None)`` tuples."""
-    out: list[tuple[Path, dict | None, Path | None]] = []
-    if not rec_dir.is_dir():
+def project_rel(project_root: Path, recorded: object) -> str:
+    """Project-root-relative POSIX path of a recorded/selected spec.
+
+    ``recorded`` is a record's ``spec`` field (a string) or a target path; a
+    relative value is anchored at ``project_root`` (the portable form), a legacy
+    absolute value resolves as-is.  Matching on this string is what makes a lane
+    legacy record (absolute lane path) and a main record name the same contract
+    (worktree-lanes-p0 §3.4).
+    """
+    raw = os.fspath(recorded) if isinstance(recorded, os.PathLike) else recorded
+    return spec_scope.spec_rel(
+        project_root, spec_scope.norm_spec_path(project_root, raw)
+    )
+
+
+@dataclass(frozen=True)
+class Store:
+    """One approval directory and the project root that owns its ``spec`` paths.
+
+    ``label`` is the human name used by ``--list``: ``repo`` for the shared
+    repo-key store, ``root_hash(<project>)`` for a legacy root-hash store.
+    """
+
+    label: str
+    project_root: Path
+    directory: Path
+
+
+def approval_stores(root: Path, approvals_dir: Path) -> list[Store]:
+    """The repo-key store plus every reachable legacy store (worktree-lanes-p0 §3.4).
+
+    The repo-key store is shared by main and all linked worktrees; a legacy
+    store exists per *project root*, and ``spec_scope.project_roots`` enumerates
+    the project root of every existing worktree.  A lane removed before
+    migration/prune is therefore unreachable from main (the documented
+    limitation): revoke while the lane still exists.
+    """
+    dirs = spec_scope.approval_dirs(root, approvals_dir)
+    repo_dir = dirs[0]
+    stores = [Store("repo", Path(root), repo_dir)]
+    seen = {os.fspath(repo_dir)}
+    for project_root in (*spec_scope.project_roots(root), root):
+        project_root = Path(project_root)
+        directory = approvals_dir / spec_scope.root_hash(project_root)
+        key = os.fspath(directory)
+        if key in seen:
+            continue
+        seen.add(key)
+        stores.append(Store(f"root_hash({project_root})", project_root, directory))
+    return stores
+
+
+def load_records(
+    store: Store,
+) -> list[tuple[Path, dict | None, str | None]]:
+    """Return ``(record_file, record_or_None, project_relative_spec)`` tuples."""
+    out: list[tuple[Path, dict | None, str | None]] = []
+    if not store.directory.is_dir():
         return out
-    for record_file in sorted(rec_dir.glob("*.json")):
+    for record_file in sorted(store.directory.glob("*.json")):
         try:
             data = json.loads(record_file.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
@@ -157,13 +228,21 @@ def load_records(rec_dir: Path) -> list[tuple[Path, dict | None, Path | None]]:
             out.append((record_file, None, None))
             continue
         raw = data.get("spec")
-        resolved: Path | None = None
-        if isinstance(raw, str):
-            try:
-                resolved = Path(raw).expanduser().resolve()
-            except OSError:
-                resolved = None
-        out.append((record_file, data, resolved))
+        if not isinstance(raw, str) or not raw:
+            out.append((record_file, data, None))
+            continue
+        out.append((record_file, data, project_rel(store.project_root, raw)))
+    return out
+
+
+def store_records(
+    stores: list[Store],
+) -> list[tuple[Store, Path, dict | None, str | None]]:
+    """Flatten every store's records, tagged with the store that owns them."""
+    out: list[tuple[Store, Path, dict | None, str | None]] = []
+    for store in stores:
+        for record_file, data, rel in load_records(store):
+            out.append((store, record_file, data, rel))
     return out
 
 
@@ -179,12 +258,17 @@ def mark_draft(text: str) -> str:
 
 
 def evidence_for(root: Path, spec: Path) -> list[Path]:
-    """``verify/*.json`` evidence files whose recorded ``spec`` is this spec."""
+    """``verify/*.json`` evidence files whose recorded ``spec`` is this spec.
+
+    Matching is project-root-relative (the same rule as approval records), so
+    evidence written with a root-relative ``spec`` and legacy absolute evidence
+    both count, and a call from a subdirectory still finds it.
+    """
+    target_rel = project_rel(root, spec)
     out: list[Path] = []
     verify_dir = root / VERIFY_REL
     if not verify_dir.is_dir():
         return out
-    target = spec.resolve()
     for path in sorted(verify_dir.glob("*.json")):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -195,13 +279,54 @@ def evidence_for(root: Path, spec: Path) -> list[Path]:
         raw = data.get("spec")
         if not isinstance(raw, str):
             continue
-        try:
-            resolved = Path(raw).expanduser().resolve()
-        except OSError:
-            continue
-        if resolved == target:
+        if project_rel(root, raw) == target_rel:
             out.append(path)
     return out
+
+
+def repo_wide_warnings(
+    root: Path,
+    stores: list[Store],
+    records: list[tuple[Store, Path, dict | None, str | None]],
+    targets: list[str],
+) -> None:
+    """Warn when a revoke is repo-wide by design (worktree-lanes-p0 §3.4).
+
+    The deletion spans the repo-key store and every reachable legacy store, so
+    a target with several records (several byte versions or stores) removes all
+    of them; in a linked worktree the shared record disappears for main too.
+    A legacy orphan whose ``spec`` cannot be attributed is reported, not
+    guessed, and is never deleted.
+    """
+    for target_rel in targets:
+        matches = [
+            (store, record_file)
+            for store, record_file, _data, rel in records
+            if rel == target_rel
+        ]
+        if len(matches) > 1:
+            labels = ", ".join(sorted({store.label for store, _ in matches}))
+            warn(
+                f"{target_rel}: {len(matches)} approval records across {labels}; "
+                "all of them are removed (the deletion is repo-wide by design)"
+            )
+    if spec_scope.is_linked_worktree(root):
+        warn(
+            f"{root} is a linked worktree; the repo-key approval store is shared "
+            "with main, so the removed records disappear there too"
+        )
+
+
+def missing_records(
+    records: list[tuple[Store, Path, dict | None, str | None]],
+    targets: list[str],
+) -> list[Path]:
+    """Record files that belong to no selected spec (foreign or unattributable)."""
+    return [
+        record_file
+        for _store, record_file, _data, rel in records
+        if rel is None or rel not in targets
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -210,53 +335,87 @@ def evidence_for(root: Path, spec: Path) -> list[Path]:
 
 
 def run_list(
-    root: Path, specs: list[Path], records: list[tuple[Path, dict | None, Path | None]], rec_dir: Path
+    root: Path,
+    specs: list[Path],
+    stores: list[Store],
+    records: list[tuple[Store, Path, dict | None, str | None]],
 ) -> int:
-    spec_set = {spec.resolve() for spec in specs}
     if not specs:
         print("no specs to revoke")
+    targets: list[str] = []
     for spec in specs:
         text = spec_scope.read_text(spec)
         token = spec_scope.declared_token(text) if text is not None else None
+        rel = project_rel(root, spec)
+        targets.append(rel)
         print(f"would revoke: {spec}  (status: {token or '—'})")
-    matching = [item for item in records if item[2] is not None and item[2] in spec_set]
-    if matching:
-        for record_file, _data, resolved in matching:
-            print(f"would remove approval record: {record_file}  ->  {resolved}")
-    else:
-        print(f"no approval records for the selected spec(s) under {rec_dir}")
+    matching = [item for item in records if item[3] is not None and item[3] in targets]
+    for store in stores:
+        print(f"store: {store.label}  {store.directory}")
+        hits = [item for item in matching if item[0] is store]
+        if not hits:
+            print("    (no matching records)")
+        for _store, record_file, _data, rel in hits:
+            print(f"    would remove approval record: {record_file}  ->  {rel}")
+        for _store, record_file, _data, _rel in records:
+            if _store is store and _rel is None:
+                print(f"    unattributable record (kept, never guessed): {record_file}")
+    if not matching:
+        print(f"no approval records for the selected spec(s) under {root}")
     foreign = len(records) - len(matching)
     if foreign:
-        print(f"note: {foreign} record(s) in {rec_dir} belong to other specs (kept)")
+        print(f"note: {foreign} record(s) belong to other specs (kept)")
     return 0
 
 
+def protected_repo_dirs(stores: list[Store], approvals_dir: Path) -> set[Path]:
+    """Repo-key directories reachable from the scanned project roots.
+
+    A store directory is removable only when it became empty **and** it is not
+    the shared repo-key directory of any project (worktree-lanes-p0 §3.4): that
+    directory is read by main and every lane, so it is never removed.
+    """
+    return {
+        approvals_dir / spec_scope.repo_key(store.project_root) for store in stores
+    }
+
+
 def run_revoke(
-    root: Path, specs: list[Path], records: list[tuple[Path, dict | None, Path | None]], rec_dir: Path
+    root: Path,
+    specs: list[Path],
+    stores: list[Store],
+    records: list[tuple[Store, Path, dict | None, str | None]],
+    protected: set[Path],
 ) -> int:
-    spec_set = {spec.resolve() for spec in specs}
+    targets: list[str] = [project_rel(root, spec) for spec in specs]
+    repo_wide_warnings(root, stores, records, targets)
 
     for spec in specs:
         print(f"revoking spec: {spec}")
 
     # --- delete only the records that positively belong to the target --------
     removed_files: list[Path] = []
-    for record_file, _data, resolved in records:
-        if resolved is None or resolved not in spec_set:
+    touched_dirs: list[Path] = []
+    for store, record_file, _data, rel in records:
+        if rel is None or rel not in targets:
             continue
         try:
             record_file.unlink()
         except OSError as exc:
             die(f"cannot remove approval record {record_file}: {exc}")
         removed_files.append(record_file)
+        touched_dirs.append(store.directory)
 
-    removed_dir: Path | None = None
-    if rec_dir.is_dir():
+    # --- remove an empty *legacy* store, never a shared repo-key directory ---
+    removed_dirs: list[Path] = []
+    for directory in dict.fromkeys(touched_dirs):
+        if directory in protected or not directory.is_dir():
+            continue
         try:
-            rec_dir.rmdir()  # succeeds only when now empty
-            removed_dir = rec_dir
+            directory.rmdir()  # succeeds only when now empty
         except OSError:
-            removed_dir = None
+            continue
+        removed_dirs.append(directory)
 
     # --- flip the selected specs back to draft -------------------------------
     reverted: list[Path] = []
@@ -290,8 +449,11 @@ def run_revoke(
     if removed_files:
         for record in removed_files:
             print(f"removed approval record: {record}")
-        if removed_dir is not None:
-            print(f"removed empty approvals directory: {removed_dir}")
+        for directory in removed_dirs:
+            print(f"removed empty approvals directory: {directory}")
+        kept = missing_records(records, targets)
+        if kept:
+            print(f"note: {len(kept)} record(s) of other specs were kept")
     else:
         print(f"no approval records found for root: {root}")
     if reverted:
@@ -372,12 +534,14 @@ def _main(argv: list[str]) -> int:
     approvals_dir = resolve_approvals_dir(opts["approvals_dir"])
     root, specs = _resolve_selection(opts)
 
-    rec_dir = approvals_dir / spec_scope.root_hash(root)
-    records = load_records(rec_dir)
+    stores = approval_stores(root, approvals_dir)
+    records = store_records(stores)
 
     if opts["list"]:
-        return run_list(root, specs, records, rec_dir)
-    return run_revoke(root, specs, records, rec_dir)
+        return run_list(root, specs, stores, records)
+    return run_revoke(
+        root, specs, stores, records, protected_repo_dirs(stores, approvals_dir)
+    )
 
 
 def main(argv: list[str]) -> int:

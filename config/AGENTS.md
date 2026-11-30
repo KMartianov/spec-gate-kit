@@ -143,10 +143,10 @@ and is **always refused** for `docs/**`.
   `~/.config/opencode/bin/spec-approve <your-spec>`, where `<your-spec>` is a
   bare slug (resolved as `cwd/.slim/spec/<slug>`, then `<slug>.md`, then up the
   ancestor chain), a path, or a directory; **with no argument it only previews**
-  (`--list`). It flips the spec status line to `approved` and stamps
-  `- **Утверждено:** <ISO8601> (human)`, **then** hashes the post-flip payload
-  into `~/.local/share/opencode/approvals/<rootHash>/<16hex>-<slug>.json`
-  (`<16hex> = sha256(absolute spec path)[:16]`).
+  (`--list`; the only read-only mode an agent may run). It flips the spec status line to `approved` and stamps
+  `- **Утверждено:** <ISO8601> (human)`, **then** hashes the post-flip payload into
+  `~/.local/share/opencode/approvals/<repo_key>/<sha256(rel_spec)[:16]>-<sha256(bytes)[:16]>-<slug>.json`
+  (repo-key = common dir + project subpath; legacy root-key is read dual-accept).
   **Truthfulness:** `unchanged` is printed only when a valid record's
   `spec_sha256` equals the current bytes; nothing is written and `approved_at`
   is not refreshed. An edited approved spec is refused (exit 2) until the human
@@ -322,7 +322,8 @@ an agent tool).
   and deliberately does **not** open `docs/**`.
 - **Rollback:** `rm ~/.config/opencode/plugins/spec-gate.ts` + restart.
 - **Honest limitation:** this is a **soft guardrail, not a security boundary**.
-  0.6.0 preserves the tool-path trust added in 0.4.1 for the gate's trust anchors (`trust-anchor`) and
+  0.7.0 preserves the tool-path trust added in 0.4.1 for the gate's
+  trust anchors (`trust-anchor`) and
   to `GATE-OFF`/`ARCH.md` (`gate-control`), and resolves logical+canonical paths
   so a symlink cannot dodge `docs/**` or the project root. But `bash`
   (`python -m *` is allowlisted), Code-Mode `execute` and the
@@ -333,12 +334,13 @@ an agent tool).
   written one. Hybrid freshness requires git: no git ⇒ `VERIFY`; rebase/squash/
   force-push changes ancestry, so evidence must be re-run. `scope` is a
   project-policy override (research M4/H2 risk), not a safety-equivalence claim.
-  Kernel-level read-only mounting belongs to the deferred oclab Stage 3. 0.6.0
-  does **not** change gate/freshness/evidence and does **not** implement worktree
-  lanes, repo-scoped approvals, namespaced evidence or docs lifecycle; supply
-  debt (file↔dir, lockfile, Napalm adapter, `--empty-trash`, concurrency,
-  case-insensitive paths) is listed in `DEBT.md`. A nested `.git` under a gated
-  root is an intentional repo boundary and can act as an agent-writable
+  Kernel-level read-only mounting belongs to the deferred oclab Stage 3. 0.7.0
+  adds lane identity and the fail-closed linked-worktree root but does **not**
+  change freshness/evidence/supply schema or implement namespaced evidence,
+  `spec-lane`, automatic worktree operations or docs lifecycle; flat
+  `verify/<id>.json`, cross-lane same-id merges and a lane removed before
+  migrate/prune remain documented risks in `DEBT.md`. A nested `.git` under a
+  gated root is an intentional repo boundary and can act as an agent-writable
   off-switch (`findRoot` stops at `.git`); unanchored config (`opencode.json`,
   `skills/**`, `AGENTS.md`) is not a tool-gate anchor; `bash` remains the general
   bypass.
@@ -538,6 +540,61 @@ The deprecated, inert `.opencode/` pack was deleted; global skills live in
   `.spec-gate-kit/manifest.json`. Plugin registration stays project-owned: the
   installer prints a reminder and never edits the target `opencode.json`.
 
+## Worktree lanes (spec-gate-kit 0.7.0)
+
+Lanes are a context/merge isolation tool, not a security boundary. The gate
+supports them through repository-scoped approvals and lane identity.
+
+- **Repo-scoped approvals.** The store is `<approvals>/<repo_key>/`, where
+  $\operatorname{repoKey}(r) = \operatorname{SHA256}\bigl(\operatorname{realpath}(\operatorname{gitCommonDir}(r)) \;\|\; \texttt{0x00} \;\|\; \operatorname{rel}(r,\operatorname{gitTopLevel}(r))\bigr)[:16]$
+  (`.` normalizes to `""`; fallback `root_hash` when git is
+  unavailable). Main and every lane of the same project share the store; two
+  gated subprojects of one repository and clones do not. Readers also scan the
+  legacy root-key store (repo-key wins). New records use root-relative `spec`
+  and `<sha256(rel_spec)[:16]>-<sha256(bytes)[:16]>-<slug>.json`; a normal
+  approval deletes only the same spec+digest inside repo-key — other versions
+  and legacy records stay.
+- **Migration/revoke.** `spec-approve --migrate-approvals` is **human-only**,
+  copy-only, preserves `approved_at`/additive fields and is idempotent;
+  `--prune-legacy` removes only the migrated legacy source. It scans the current
+  project root's legacy store (main **or** lane). `spec-revoke` matches
+  project-relative and removes the repo-key and every reachable legacy store,
+  cleans empty legacy directories and warns when several stores or a linked
+  worktree are involved. A lane removed before migration/prune leaves an
+  unreachable legacy store.
+- **`spec-status`.** `worktree.kind/linked/branch/common_root/worktree_top/
+  project_root/main_project_root`, `store=repo|legacy|both|none`,
+  `orphans.other_worktree`, `lane: main|linked|other` and
+  `policy: lane=none|worktree|invalid` (`lane_error` never aborts the report);
+  `--brief` prints lane/policy and `other-worktree=K`.
+- **`spec-retire`.** A genuine linked worktree is `is_linked_worktree` (git dir
+  differs from common dir), not a `.git`-file heuristic. Without `--in-lane` a
+  lane is refused with the main project root; `--in-lane` in main is refused
+  before the state is checked. Archive path is
+  `<project_root>/.slim/spec/archive/` (a subproject lane archives under its
+  subproject path).
+- **Plugin vs CLI.** At a `.git` boundary `spec-gate.ts:findRoot` returns a
+  linked worktree even without `.slim/spec`, so code writes fail closed
+  (`no-approval`). A **top-level** `.slim/spec/**` stays writable; for a
+  subproject lane the writable zone is `<lane>/<rel>/.slim/spec/**`. If that
+  nested project spec dir is entirely absent, the fail-closed root is the lane
+  top and the nested path is also blocked — recreate the lane from the approved
+  commit or use bash/human; it is not tool-fixable. Submodules and
+  `--separate-git-dir` keep the boundary. Python `spec_scope.find_root` stays
+  spec-directory-based for the CLIs.
+- **Lane policy/skill.** `ARCH.md` `kit-policy.lane` is lazy: `mode=none`
+  (default) or `worktree`; `mode: branch` is a deprecated alias for `worktree`;
+  `path`/`branch` are validated only by `spec-status` (reports invalid) and the
+  `worktrees` skill (strict). `path` must be relative and outside
+  `.slim/spec/**`, `verify/**`, `.git/**`, `docs/**`; `branch` must contain
+  `{slug}`. The skill checks `git check-ignore`/`git check-ref-format`, requires
+  the migration/approval precondition, keeps one contract per lane, runs
+  `docs-lint` on merged main, migrates/prunes before lane removal, and never
+  creates/removes/merges worktrees automatically. `spec-new` adds
+  `.slim/worktrees/` and `.slim/worktrees.json` to the labeled ignore block.
+  The kit is not installed into `optflow-seg`; its advisor/workflow rules stay
+  authoritative.
+
 ## Resources
 
 - Local skills: `skills/*/SKILL.md`
@@ -594,13 +651,16 @@ The deprecated, inert `.opencode/` pack was deleted; global skills live in
 - **Policy (d)-lite.** `verify/**` is tracked proof (schema v3), and "a release is not
   a release until `git push`": the remote is the trust boundary, because a local
   `.git` is rewritable by the same user.
-- **Approvals are host-local.** Approval records
-  (`~/.local/share/opencode/approvals/<rootHash>/<16hex>-<slug>.json`, where
-  `rootHash = sha256(str(root))[:16]` and `<16hex> = sha256(absolute spec
-  path)[:16]`) are bound to the absolute project-root path and to the absolute
-  spec path in the record filename. Cloning or moving the repo makes
-  approvals invisible (`SPEC_DESIGN`); recovery is human-only via
-  `spec-approve --all`. The record's core identity is `spec_sha256`; a restamp
+- **Approvals are host-local and repo-scoped.** Records live in
+  `<approvals>/<repo_key>/`, where `repo_key` includes the git common dir and the
+  project subpath; `spec` is root-relative and the filename is content-addressed
+  (`sha256(rel_spec)[:16]-sha256(bytes)[:16]-slug.json`). Main and lanes of one
+  project share a store; clones and other gated subprojects do not. Legacy
+  root-key stores are read dual-accept; `--migrate-approvals` (human-only,
+  copy-only) moves them, `--prune-legacy` removes only the source. Cloning or
+  moving the repo makes approvals invisible (`SPEC_DESIGN`); recovery is
+  human-only via `spec-approve --all`/`--migrate-approvals`. The record's core
+  identity is `spec_sha256`; a restamp
   also stores `previous_sha256`, `scope_allow`, `scope_deny`, `dod_ids` and
   `retention` as additive evidence. The portable artifact is `verify/**`: the
   `spec` field is root-relative (POSIX), read with dual-accept (legacy absolute

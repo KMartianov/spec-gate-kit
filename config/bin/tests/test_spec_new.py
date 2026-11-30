@@ -72,7 +72,16 @@ def test_scaffold_creates_the_documented_tree(tmp_path: Path) -> None:
     assert drafts.is_dir()
     assert list(drafts.iterdir()) == []
     gitignore = (target / ".gitignore").read_text(encoding="utf-8")
-    assert gitignore.splitlines().count(".slim/drafts/") == 1
+    lines = gitignore.splitlines()
+    assert lines.count(".slim/drafts/") == 1
+
+    # The labeled worktrees block: both lane lines exactly once, and the lane
+    # directory itself is never created (the worktrees skill owns that).
+    assert lines.count(".slim/worktrees/") == 1
+    assert lines.count(".slim/worktrees.json") == 1
+    assert any("spec-gate worktrees" in line for line in lines)
+    assert not (target / ".slim" / "worktrees").exists()
+    assert not (target / ".slim" / "worktrees.json").exists()
 
     # --no-git must leave the scaffold without a repository (the tests never
     # invoke `git init` themselves, so this is a real absence, not a mock).
@@ -121,8 +130,12 @@ def test_force_appends_drafts_entry_to_existing_gitignore(tmp_path: Path) -> Non
 
     assert result.returncode == 0, result.stdout + result.stderr
     text = (target / ".gitignore").read_text(encoding="utf-8")
-    assert text.splitlines().count(".slim/drafts/") == 1
-    assert "*.log" in text  # existing content is preserved
+    lines = text.splitlines()
+    assert lines.count(".slim/drafts/") == 1
+    assert lines.count(".slim/worktrees/") == 1
+    assert lines.count(".slim/worktrees.json") == 1
+    assert "*.log" in lines  # existing content is preserved
+    assert lines[0] == "*.log"  # ... and stays first, untouched
     assert (target / ".slim" / "drafts").is_dir()
     assert (target / "keep.txt").read_text(encoding="utf-8") == "keep\n"
 
@@ -140,3 +153,33 @@ def test_drafts_gitignore_entry_is_never_duplicated(tmp_path: Path) -> None:
     lines = (target / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert lines.count(".slim/drafts/") == 1
     assert "*.log" in lines
+
+
+def test_worktree_entries_are_appended_once_and_idempotent(tmp_path: Path) -> None:
+    """A custom .gitignore gets the labeled block once; a second run is a no-op."""
+    base = tmp_path / "out"
+    target = base / "demo"
+    target.mkdir(parents=True)
+    (target / "keep.txt").write_text("keep\n", encoding="utf-8")
+    # The user already gitignored one lane line by hand: it must not duplicate,
+    # and the missing one is still added (with the label).
+    (target / ".gitignore").write_text(
+        "*.log\n.slim/worktrees/\n*.tmp\n", encoding="utf-8"
+    )
+
+    first = run(tmp_path, "demo", "--base", str(base), "--no-git", "--force")
+
+    assert first.returncode == 0, first.stdout + first.stderr
+    text = (target / ".gitignore").read_text(encoding="utf-8")
+    lines = text.splitlines()
+    assert lines.count(".slim/worktrees/") == 1
+    assert lines.count(".slim/worktrees.json") == 1
+    assert lines.count(".slim/drafts/") == 1
+    assert lines[:2] == ["*.log", ".slim/worktrees/"]  # custom order preserved
+    assert "*.tmp" in lines
+    assert sum("spec-gate worktrees" in line for line in lines) == 1
+
+    second = run(tmp_path, "demo", "--base", str(base), "--no-git", "--force")
+
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert (target / ".gitignore").read_text(encoding="utf-8") == text

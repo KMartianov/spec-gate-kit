@@ -19,6 +19,13 @@
  *      `spec`) with a valid approval record (sha256 of the current content).
  *      A spec without a `scope` fence grants nothing (fail-closed).
  *
+ * A linked git worktree (a `.git` file whose common dir differs from its own
+ * git dir) is gated even when it has no `.slim/spec/` yet: the walk returns the
+ * lane root and the gate fails closed with zero approvals instead of silently
+ * un-gating the lane (spec worktree-lanes-p0 §3.1). A submodule or a
+ * `--separate-git-dir` checkout keeps the plain `.git` boundary: there the
+ * common dir and the git dir are identical.
+ *
  * Detection is path-based, never tool-name-based: MCP tool ids are unstable
  * across v1/v2 (namespacing), and tools such as serena's `replace_content`
  * mutate files while looking nothing like `edit`/`write`. We therefore keep an
@@ -50,6 +57,7 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
 import * as os from "node:os"
+import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { fileURLToPath } from "node:url"
 import type { Plugin, Hooks } from "@opencode-ai/plugin"
@@ -395,15 +403,21 @@ function sameRoot(a: string, b: string): boolean {
 
 /**
  * Walk up from the target's parent. Return the first directory holding
- * `.slim/spec`. A `.git` boundary stops the walk (never inherit a parent repo's
- * gate); `$HOME` and `/` are hard stops. Returns null when the gate is inactive.
+ * `.slim/spec`. A `.git` boundary normally stops the walk (never inherit a
+ * parent repo's gate); `$HOME` and `/` are hard stops. At the boundary, a
+ * linked worktree is returned as a root even without `.slim/spec`: the lane is
+ * gated with zero approvals (fail closed), so an incomplete lane cannot
+ * silently become ungated (spec §3.1). Submodules keep the boundary because
+ * their common dir and git dir are identical.
  */
 function findRoot(target: string): string | null {
   let p = path.dirname(target)
   let depth = 0
   while (p !== "/" && depth < 32 && p !== HOME) {
     if (isDirectory(path.join(p, SPEC_REL))) return p
-    if (fs.existsSync(path.join(p, ".git"))) return null
+    if (fs.existsSync(path.join(p, ".git"))) {
+      return isLinkedWorktree(p) ? p : null
+    }
     const parent = path.dirname(p)
     if (parent === p) break
     p = parent
@@ -447,6 +461,140 @@ function rootHash(root: string): string {
 
 function approvalDir(root: string): string {
   return path.join(APPROVALS_DIR, rootHash(root))
+}
+
+// ---------------------------------------------------------------------------
+// Git identity: repo-scoped approvals and lane detection (spec §3.1/§3.5)
+// ---------------------------------------------------------------------------
+
+/**
+ * Repository-discovery overrides. Scrubbed for every identity call so an
+ * inherited `GIT_DIR`/`GIT_WORK_TREE` cannot make two unrelated roots look like
+ * one repository (spec §3.1). Python's `spec_scope` scrubs the same set.
+ */
+const GIT_ENV_SCRUB = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]
+const GIT_TIMEOUT_MS = 5000
+
+function scrubbedRepoEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  for (const key of GIT_ENV_SCRUB) delete env[key]
+  return env
+}
+
+/** Realpath of `root` as the per-process cache key (never a symlink alias). */
+function gitCacheKey(root: string): string {
+  return realpathOr(path.resolve(root))
+}
+
+/**
+ * Per-process identity caches, one per call kind (spec §3.5). Only successful
+ * lookups are cached: `null` can be transient (the directory becomes a repo
+ * later, or git appears on `PATH`), so a failure is recomputed rather than
+ * remembered forever.
+ */
+const GIT_COMMON_CACHE = new Map<string, string>()
+const GIT_DIR_CACHE = new Map<string, string>()
+const GIT_TOP_CACHE = new Map<string, string>()
+
+/** `git rev-parse <args>` from `root`, or null when git fails/prints nothing. */
+function gitRevParse(root: string, args: string[]): string | null {
+  try {
+    const out = execFileSync("git", ["rev-parse", ...args], {
+      cwd: root,
+      timeout: GIT_TIMEOUT_MS,
+      env: scrubbedRepoEnv(),
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+    const text = out.trim()
+    return text.length > 0 ? text : null
+  } catch {
+    return null
+  }
+}
+
+/** One `rev-parse` path answer: relative output is resolved against `root`. */
+function gitResolvedPath(root: string, args: string[]): string | null {
+  const raw = gitRevParse(root, args)
+  if (raw === null) return null
+  return realpathOr(path.isAbsolute(raw) ? raw : path.resolve(root, raw))
+}
+
+/** Realpath of `git rev-parse --git-common-dir`, or null outside a repo. */
+function gitCommonDir(root: string): string | null {
+  const key = gitCacheKey(root)
+  const cached = GIT_COMMON_CACHE.get(key)
+  if (cached !== undefined) return cached
+  const value = gitResolvedPath(root, ["--git-common-dir"])
+  if (value !== null) GIT_COMMON_CACHE.set(key, value)
+  return value
+}
+
+/** Realpath of `git rev-parse --git-dir` (the worktree's own git directory). */
+function gitDir(root: string): string | null {
+  const key = gitCacheKey(root)
+  const cached = GIT_DIR_CACHE.get(key)
+  if (cached !== undefined) return cached
+  const value = gitResolvedPath(root, ["--git-dir"])
+  if (value !== null) GIT_DIR_CACHE.set(key, value)
+  return value
+}
+
+/** Realpath of `git rev-parse --show-toplevel`, or null outside a repo. */
+function gitTopLevel(root: string): string | null {
+  const key = gitCacheKey(root)
+  const cached = GIT_TOP_CACHE.get(key)
+  if (cached !== undefined) return cached
+  const value = gitResolvedPath(root, ["--show-toplevel"])
+  if (value !== null) GIT_TOP_CACHE.set(key, value)
+  return value
+}
+
+/**
+ * True for a linked worktree: both git dirs exist and differ. A submodule and a
+ * `--separate-git-dir` checkout report identical common/git dirs and are not
+ * lanes (spec §3.1).
+ */
+function isLinkedWorktree(root: string): boolean {
+  const common = gitCommonDir(root)
+  const dir = gitDir(root)
+  if (common === null || dir === null) return false
+  if (!fs.existsSync(common) || !fs.existsSync(dir)) return false
+  return common !== dir
+}
+
+/**
+ * Repo-scoped approval key, the same formula as Python `spec_scope.repo_key`:
+ *
+ * $$\operatorname{repoKey}(r) = \operatorname{SHA256}\bigl(
+ * \operatorname{realpath}(\operatorname{gitCommonDir}(r))\;\Vert\;
+ * \texttt{0x00}\;\Vert\;
+ * \operatorname{rel}(r, \operatorname{gitTopLevel}(r))\bigr)[:16]$$
+ *
+ * `rel = "."` normalizes to `""`, so the main checkout and every lane of the
+ * same project share a key while two gated subprojects of one repository do
+ * not. A `..` result (root outside its top level) or an unavailable common/top
+ * level falls back to `rootHash`, which keeps non-git projects working.
+ */
+function repoKey(root: string): string {
+  const common = gitCommonDir(root)
+  if (common === null) return rootHash(root)
+  const top = gitTopLevel(root)
+  if (top === null) return rootHash(root)
+  const rel = path.relative(top, realpathOr(path.resolve(root)))
+  if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
+    return rootHash(root)
+  }
+  const relPosix = rel === "." ? "" : rel.split(path.sep).join("/")
+  return sha256(common + "\u0000" + relPosix).slice(0, 16)
+}
+
+/**
+ * Read set for one root (spec §3.1): the repo-key store first, then the legacy
+ * root-key store. Deduped because the non-git fallback makes them identical.
+ */
+function approvalDirs(root: string): string[] {
+  return dedupe([path.join(APPROVALS_DIR, repoKey(root)), approvalDir(root)])
 }
 
 function specSlug(specPath: string): string {
@@ -710,53 +858,62 @@ interface Approval {
 }
 
 interface ApprovalScan {
-  /** Parseable records in the approvals dir (any root-local record). */
+  /** Parseable records across both stores (dedupe not applied to the count). */
   records: number
   /** Records bound to an active, valid contract, sorted by spec file name. */
   approvals: Approval[]
 }
 
+/**
+ * Scan the read set of `root` (repo-key store first, then the legacy root-key
+ * store) and keep one valid approval per canonical spec path. A record's
+ * `spec` is root-relative for new records and absolute for legacy ones; both
+ * forms go through `canonicalize(record.spec, root)`. Dedupe is by canonical
+ * spec path, so a repo-key record wins over a legacy duplicate (spec §3.5).
+ * `records` counts parseable records from both directories without dedupe.
+ */
 function approvalScan(root: string): ApprovalScan {
   const scan: ApprovalScan = { records: 0, approvals: [] }
-  const dir = approvalDir(root)
-  let names: string[]
-  try {
-    names = fs.readdirSync(dir).sort()
-  } catch {
-    return scan
-  }
   const specDir = path.join(root, SPEC_REL)
   const seen = new Set<string>()
-  for (const name of names) {
-    if (!name.endsWith(".json")) continue
-    let record: Record<string, unknown>
+  for (const dir of approvalDirs(root)) {
+    let names: string[]
     try {
-      record = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"))
+      names = fs.readdirSync(dir).sort()
     } catch {
       continue
     }
-    if (!record || typeof record.spec !== "string" || typeof record.spec_sha256 !== "string") continue
-    scan.records += 1
-    let specAbs: string
-    try {
-      specAbs = canonicalize(record.spec, root)
-    } catch {
-      continue
+    for (const name of names) {
+      if (!name.endsWith(".json")) continue
+      let record: Record<string, unknown>
+      try {
+        record = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"))
+      } catch {
+        continue
+      }
+      if (!record || typeof record.spec !== "string" || typeof record.spec_sha256 !== "string") continue
+      scan.records += 1
+      let specAbs: string
+      try {
+        specAbs = canonicalize(record.spec, root)
+      } catch {
+        continue
+      }
+      // GOV-3: active only when directly in <root>/.slim/spec (archive never).
+      if (path.dirname(specAbs) !== specDir) continue
+      let content: string
+      try {
+        content = fs.readFileSync(specAbs, "utf8")
+      } catch {
+        continue
+      }
+      if (sha256(content) !== record.spec_sha256) continue
+      // GOV-7: only contracts carry a mandate.
+      if (specKind(content) !== "spec") continue
+      if (seen.has(specAbs)) continue
+      seen.add(specAbs)
+      scan.approvals.push({ spec: specAbs, scope: parseScope(content), record: path.join(dir, name) })
     }
-    // GOV-3: active only when directly in <root>/.slim/spec (archive never).
-    if (path.dirname(specAbs) !== specDir) continue
-    let content: string
-    try {
-      content = fs.readFileSync(specAbs, "utf8")
-    } catch {
-      continue
-    }
-    if (sha256(content) !== record.spec_sha256) continue
-    // GOV-7: only contracts carry a mandate.
-    if (specKind(content) !== "spec") continue
-    if (seen.has(specAbs)) continue
-    seen.add(specAbs)
-    scan.approvals.push({ spec: specAbs, scope: parseScope(content), record: path.join(dir, name) })
   }
   scan.approvals.sort((a, b) => path.basename(a.spec).localeCompare(path.basename(b.spec)))
   return scan
@@ -1567,6 +1724,12 @@ export const __test = {
   docsBlocked,
   hasValidApproval,
   approvalScan,
+  approvalDirs,
+  repoKey,
+  gitCommonDir,
+  gitDir,
+  gitTopLevel,
+  isLinkedWorktree,
   activeApprovals: (root: string) => approvalScan(root).approvals,
   extractTargets,
   extractTargetPairs,
@@ -1605,6 +1768,12 @@ export const __test = {
   docs_blocked: docsBlocked,
   decide_target: decideTarget,
   active_approvals: (root: string) => approvalScan(root).approvals,
+  approval_dirs: approvalDirs,
+  repo_key: repoKey,
+  git_common_dir: gitCommonDir,
+  git_dir: gitDir,
+  git_top_level: gitTopLevel,
+  is_linked_worktree: isLinkedWorktree,
   block_gated: blockGated,
   HOME,
   CONFIG_DIR,

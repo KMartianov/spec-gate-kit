@@ -121,6 +121,17 @@ def record_for(approvals: Path, suffix: str) -> tuple[Path, dict]:
     return found[0], json.loads(found[0].read_text(encoding="utf-8"))
 
 
+def latest_record_for(approvals: Path, suffix: str) -> tuple[Path, dict]:
+    """The newest record naming a spec: several byte versions may coexist."""
+    found = [
+        (path, json.loads(path.read_text(encoding="utf-8")))
+        for path in records(approvals)
+        if json.loads(path.read_text(encoding="utf-8"))["spec"].endswith(suffix)
+    ]
+    assert found, suffix
+    return max(found, key=lambda item: (item[1].get("approved_at") or "", item[0].name))
+
+
 def record_root_hash(project: Path) -> str:
     return sha_bytes(str(project.resolve()).encode("utf-8"))[:16]
 
@@ -1022,7 +1033,8 @@ def test_edited_approved_restamp_prints_diff_and_records(tmp_path: Path) -> None
     spec = make_spec(project / ".slim" / "spec" / "alpha.md")
     approvals = tmp_path / "approvals"
     assert run(project, approvals, "alpha").returncode == 0
-    _record_file, first = record_for(approvals, "/alpha.md")
+    first_file, first = record_for(approvals, "/alpha.md")
+    first_bytes = first_file.read_bytes()
 
     edit_text(spec, '"allow": ["src/**"]', '"allow": ["lib/**"]')
 
@@ -1036,9 +1048,12 @@ def test_edited_approved_restamp_prints_diff_and_records(tmp_path: Path) -> None
     assert "src/**" in result.stdout  # the previous mandate, for comparison
     assert "(was" in result.stdout
     assert "stale" in result.stderr.lower()
+    # Content-addressed records: the old byte version stays, the new one is
+    # added (a normal approval never destroys another version, §3.2).
     found = records(approvals)
-    assert len(found) == 1  # the same record file was replaced atomically
-    _record_file, record = record_for(approvals, "/alpha.md")
+    assert len(found) == 2
+    assert first_file.read_bytes() == first_bytes
+    _record_file, record = latest_record_for(approvals, "/alpha.md")
     assert record["spec_sha256"] == sha_file(spec)
     assert record["previous_sha256"] == first["spec_sha256"]
     assert record["claimed_stamp"] == first["approved_at"]  # the stamp it replaced
@@ -1380,7 +1395,7 @@ def test_record_schema_carries_additive_fields(tmp_path: Path) -> None:
         "retention",
     }
     assert record["root"] == str(project.resolve())
-    assert record["spec"] == str(spec.resolve())
+    assert record["spec"] == ".slim/spec/alpha.md"  # portable, root-relative (§3.2)
     assert record["spec_sha256"] == sha_file(spec)
     assert record["approved_by"] == "human"
     assert record["claimed_stamp"] is None  # a fresh flip claims nothing
@@ -1462,11 +1477,17 @@ def test_list_reports_needs_record(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 32. a legacy record filename is migrated only after the new record exists
+# 32. a pre-contract filename is another byte version: never deleted
 # ---------------------------------------------------------------------------
 
 
-def test_legacy_record_name_migrated_after_write(tmp_path: Path) -> None:
+def test_old_record_name_is_kept_as_another_version(tmp_path: Path) -> None:
+    """A normal approval removes only a same-spec *and* same-digest duplicate.
+
+    A record with an old (pre-content-addressing) file name carries the
+    previous digest, so it is a different byte version and stays byte-identical
+    (worktree-lanes-p0 §3.2); the new content-addressed record is added.
+    """
     project = tmp_path / "proj"
     make_spec(project / ".slim" / "spec" / "alpha.md")
     approvals = tmp_path / "approvals"
@@ -1475,12 +1496,356 @@ def test_legacy_record_name_migrated_after_write(tmp_path: Path) -> None:
 
     legacy = record_file.with_name("alpha.json")  # pre-0.4 filename
     record_file.replace(legacy)
+    legacy_bytes = legacy.read_bytes()
 
     result = run(project, approvals, "alpha", "--restamp")
 
     assert result.returncode == 0, result.stderr
-    assert "migrated legacy record" in result.stdout
-    assert not legacy.exists()
-    new_file, new_record = record_for(approvals, "/alpha.md")
+    assert "migrated legacy record" not in result.stdout
+    assert legacy.is_file() and legacy.read_bytes() == legacy_bytes
+    new_file, new_record = latest_record_for(approvals, "/alpha.md")
     assert new_file.name != "alpha.json"
     assert new_record["previous_sha256"] == record["spec_sha256"]
+    assert len(records(approvals)) == 2
+
+
+# ---------------------------------------------------------------------------
+# 33. repo-scoped, content-addressed records (worktree-lanes-p0 §3.1/§3.2)
+# ---------------------------------------------------------------------------
+
+
+def add_lane(root: Path, path: Path, branch: str = "lane/one") -> Path:
+    git(root, "worktree", "add", "-q", "-b", branch, str(path))
+    return path
+
+
+def legacy_dir(approvals: Path, root: Path) -> Path:
+    return approvals / spec_scope.root_hash(root.resolve())
+
+
+def legacy_payload(root: Path, spec: Path, *, digest: str | None = None, **extra) -> dict:
+    """A pre-contract record: legacy absolute ``spec`` plus every additive field."""
+    payload = {
+        "root": str(root.resolve()),
+        "spec": str(spec.resolve()),
+        "spec_sha256": digest if digest is not None else sha_file(spec),
+        "task": spec.stem,
+        "approved_by": "human",
+        "approved_at": STAMP,
+        "claimed_stamp": STAMP,
+        "previous_sha256": None,
+        "scope_allow": ["src/**"],
+        "scope_deny": [],
+        "dod_ids": ["smoke"],
+        "retention": "task",
+    }
+    payload.update(extra)
+    return payload
+
+
+def write_legacy(
+    approvals: Path, root: Path, name: str, payload: dict
+) -> tuple[Path, str]:
+    directory = legacy_dir(approvals, root)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / name
+    text = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    path.write_text(text, encoding="utf-8")
+    return path, text
+
+
+def test_record_is_content_addressed_in_the_repo_key_store(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+    spec = make_spec(root / ".slim" / "spec" / "alpha.md")
+
+    result = run(root, approvals, "alpha")
+
+    assert result.returncode == 0, result.stderr
+    record_file, record = record_for(approvals, "/alpha.md")
+    assert record_file.parent == approvals / spec_scope.repo_key(root)
+    assert record_file.parent.name != spec_scope.root_hash(root.resolve())
+    assert record["spec"] == ".slim/spec/alpha.md"
+    assert record["spec_sha256"] == sha_file(spec)
+    rel_hash = sha_bytes(b".slim/spec/alpha.md")[:16]
+    assert record_file.name == f"{rel_hash}-{sha_file(spec)[:16]}-alpha.json"
+    assert not legacy_dir(approvals, root).exists()
+
+
+def test_approval_on_main_is_visible_in_a_lane(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+    spec = make_spec(root / ".slim" / "spec" / "alpha.md")
+    assert run(root, approvals, "alpha").returncode == 0
+    commit_all(root, "approved spec")
+    lane = add_lane(root, tmp_path / "lane")
+    lane_spec = lane / ".slim" / "spec" / "alpha.md"
+    assert lane_spec.read_bytes() == spec.read_bytes()
+
+    result = run(lane, approvals, "alpha")
+
+    assert result.returncode == 0, result.stderr
+    assert "unchanged" in result.stdout
+    assert len(records(approvals)) == 1  # one shared record, never a second copy
+    found, _record = spec_scope.find_valid_approval(lane, lane_spec, approvals)
+    assert found is not None
+    assert found.parent == approvals / spec_scope.repo_key(root)
+
+
+def test_normal_approval_keeps_the_other_version_and_the_legacy_record(
+    tmp_path: Path,
+) -> None:
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+    spec = make_spec(root / ".slim" / "spec" / "alpha.md")
+    assert run(root, approvals, "alpha").returncode == 0
+    first_file, first = record_for(approvals, "/alpha.md")
+    legacy, legacy_text = write_legacy(
+        approvals, root, "alpha.json", legacy_payload(root, spec)
+    )
+
+    edit_text(spec, '"allow": ["src/**"]', '"allow": ["lib/**"]')
+    result = run(root, approvals, "alpha", "--restamp")
+
+    assert result.returncode == 0, result.stderr
+    assert first_file.is_file()  # the previous byte version survives
+    assert legacy.read_text(encoding="utf-8") == legacy_text  # never touched
+    second_file, second = latest_record_for(approvals, "/alpha.md")
+    assert second_file != first_file
+    assert second["spec_sha256"] == sha_file(spec)
+    assert second["previous_sha256"] == first["spec_sha256"]
+    found, _record = spec_scope.find_valid_approval(root, spec, approvals)
+    assert found == second_file
+
+
+def test_list_labels_the_approval_store(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+    spec = make_spec(root / ".slim" / "spec" / "alpha.md")
+
+    none = run(root, approvals, "--list")
+    assert none.returncode == 0, none.stderr
+    assert "store=none" in none.stdout
+
+    assert run(root, approvals, "alpha").returncode == 0
+    repo = run(root, approvals, "--list")
+    assert "store=repo" in repo.stdout
+    assert str(approvals / spec_scope.repo_key(root)) in repo.stdout
+    assert str(next(iter(records(approvals)))) in repo.stdout  # the record path
+
+    write_legacy(approvals, root, "copy.json", legacy_payload(root, spec))
+    both = run(root, approvals, "--list")
+    assert "store=both" in both.stdout
+    assert both.stdout.count("record: ") == 2
+
+    beta = make_spec(root / ".slim" / "spec" / "beta.md", token="`approved`", approved=STAMP)
+    write_legacy(approvals, root, "beta.json", legacy_payload(root, beta))
+    legacy_only = run(root, approvals, "--list")
+    beta_row = next(
+        line for line in legacy_only.stdout.splitlines() if line.startswith("beta ")
+    )
+    assert "store=legacy" in beta_row
+
+
+# ---------------------------------------------------------------------------
+# 34. --migrate-approvals / --prune-legacy (worktree-lanes-p0 §3.3)
+# ---------------------------------------------------------------------------
+
+
+def test_migrate_approvals_copies_fields_preserves_legacy_and_is_idempotent(
+    tmp_path: Path,
+) -> None:
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+    spec = make_spec(root / ".slim" / "spec" / "alpha.md", token="`approved`", approved=STAMP)
+    payload = legacy_payload(root, spec)
+    legacy, legacy_text = write_legacy(approvals, root, "alpha.json", payload)
+
+    result = run(root, approvals, "--migrate-approvals")
+
+    assert result.returncode == 0, result.stderr
+    target = spec_scope.approval_target_path(root, spec, sha_file(spec), approvals)
+    assert target.is_file()
+    migrated = json.loads(target.read_text(encoding="utf-8"))
+    assert migrated["spec"] == ".slim/spec/alpha.md"
+    for key in (
+        "root",
+        "spec_sha256",
+        "approved_at",
+        "claimed_stamp",
+        "previous_sha256",
+        "scope_allow",
+        "scope_deny",
+        "dod_ids",
+        "retention",
+        "task",
+    ):
+        assert migrated[key] == payload[key], key
+    assert migrated["approved_at"] == STAMP  # aging does not move
+    # Copy-only: the legacy source stays byte-identical.
+    assert legacy.is_file() and legacy.read_text(encoding="utf-8") == legacy_text
+    assert spec_scope.find_valid_approval(root, spec, approvals)[0] == target
+
+    first_bytes = target.read_bytes()
+    second = run(root, approvals, "--migrate-approvals")
+
+    assert second.returncode == 0, second.stderr
+    assert "already migrated" in second.stdout
+    assert target.read_bytes() == first_bytes
+    assert legacy.is_file()
+
+
+def test_migrate_approvals_prune_legacy_removes_only_the_source(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+    spec = make_spec(root / ".slim" / "spec" / "alpha.md", token="`approved`", approved=STAMP)
+    legacy, _text = write_legacy(approvals, root, "alpha.json", legacy_payload(root, spec))
+    kept, _kept_text = write_legacy(
+        approvals, root, "beta.json", legacy_payload(root, spec, digest="0" * 64)
+    )
+
+    alone = run(root, approvals, "--prune-legacy")
+    assert alone.returncode == 2
+    assert "--migrate-approvals" in alone.stderr
+    assert legacy.is_file() and kept.is_file()
+
+    result = run(root, approvals, "--migrate-approvals", "--prune-legacy")
+
+    assert result.returncode == 0, result.stderr
+    assert not legacy.exists()  # the migrated source is pruned
+    assert kept.is_file()  # stale/other records are never removed
+    target = spec_scope.approval_target_path(root, spec, sha_file(spec), approvals)
+    assert target.is_file()
+    assert "pruned legacy source" in result.stdout
+
+
+def test_migrate_approvals_reports_stale_and_never_migrates_it(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+    spec = make_spec(root / ".slim" / "spec" / "alpha.md", token="`approved`", approved=STAMP)
+    legacy, legacy_text = write_legacy(
+        approvals, root, "alpha.json", legacy_payload(root, spec, digest="1" * 64)
+    )
+
+    result = run(root, approvals, "--migrate-approvals", "--prune-legacy")
+
+    assert result.returncode == 0, result.stderr
+    assert "stale" in result.stdout
+    assert legacy.read_text(encoding="utf-8") == legacy_text
+    assert not (approvals / spec_scope.repo_key(root)).exists()
+
+
+def test_migrate_approvals_without_a_legacy_store_is_a_noop(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+
+    result = run(root, approvals, "--migrate-approvals")
+
+    assert result.returncode == 0, result.stderr
+    assert "no legacy approval store" in result.stdout
+    assert not approvals.exists()
+
+
+def test_migrate_approvals_list_is_a_preview(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+    spec = make_spec(root / ".slim" / "spec" / "alpha.md", token="`approved`", approved=STAMP)
+    legacy, legacy_text = write_legacy(approvals, root, "alpha.json", legacy_payload(root, spec))
+
+    result = run(root, approvals, "--migrate-approvals", "--list")
+
+    assert result.returncode == 0, result.stderr
+    assert "would copy" in result.stdout
+    assert not (approvals / spec_scope.repo_key(root)).exists()
+    assert legacy.read_text(encoding="utf-8") == legacy_text
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("alpha",),
+        ("--all",),
+        ("--changed",),
+        ("--record-missing",),
+        ("--restamp",),
+        ("--include-done",),
+        ("--strict",),
+    ],
+    ids=["target", "all", "changed", "record-missing", "restamp", "include-done", "strict"],
+)
+def test_migrate_approvals_rejects_incompatible_flags(
+    tmp_path: Path, args: tuple[str, ...]
+) -> None:
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+    spec = make_spec(root / ".slim" / "spec" / "alpha.md", token="`approved`", approved=STAMP)
+    before = spec.read_bytes()
+    write_legacy(approvals, root, "alpha.json", legacy_payload(root, spec))
+
+    result = run(root, approvals, "--migrate-approvals", *args)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "--migrate-approvals cannot be combined" in result.stderr
+    assert spec.read_bytes() == before
+    assert not (approvals / spec_scope.repo_key(root)).exists()
+
+
+def test_lane_legacy_approval_migrates_prunes_and_cannot_resurrect(
+    tmp_path: Path,
+) -> None:
+    """The pre-contract lane record is copied, pruned, and stays gone."""
+    root = make_repo(tmp_path)
+    spec = make_spec(root / ".slim" / "spec" / "alpha.md")
+    commit_all(root, "draft spec")
+    lane = add_lane(root, tmp_path / "lane")
+    lane_spec = lane / ".slim" / "spec" / "alpha.md"
+    approvals = tmp_path / "approvals"
+
+    # A pre-contract approval inside the lane: approved bytes + absolute lane path.
+    text = lane_spec.read_text(encoding="utf-8").replace("`draft`", "`approved`", 1)
+    text = text.replace(
+        "\n\n```scope", f"\n- **Утверждено:** {STAMP} (human)\n\n```scope", 1
+    )
+    lane_spec.write_text(text, encoding="utf-8")
+    commit_all(lane, "approved in the lane")
+    legacy, _text = write_legacy(approvals, lane, "alpha.json", legacy_payload(lane, lane_spec))
+
+    migrated = run(lane, approvals, "--migrate-approvals", "--prune-legacy")
+
+    assert migrated.returncode == 0, migrated.stderr
+    target = spec_scope.approval_target_path(lane, lane_spec, sha_file(lane_spec), approvals)
+    assert target.is_file()
+    assert not legacy.exists()
+    # Only the migrated source record is removed; an empty store dir is inert.
+    assert list(legacy_dir(approvals, lane).glob("*.json")) == []
+
+    # Same bytes on main: the one shared record now validates there too.
+    spec.write_bytes(lane_spec.read_bytes())
+    found, _record = spec_scope.find_valid_approval(root, spec, approvals)
+    assert found == target
+
+    # Recreate the lane at the same path: only the repo-key record is left, and
+    # it is valid exactly as long as the bytes match (no legacy resurrection).
+    git(root, "worktree", "remove", "--force", str(lane))
+    git(root, "worktree", "add", "-q", str(lane), "lane/one")
+    recreated = lane / ".slim" / "spec" / "alpha.md"
+    assert recreated.read_bytes() == spec.read_bytes()
+    found, _record = spec_scope.find_valid_approval(lane, recreated, approvals)
+    assert found == target
+
+
+def test_unchanged_accepts_a_valid_legacy_record(tmp_path: Path) -> None:
+    """The ``unchanged`` proof scans the legacy store too (no new write)."""
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+    spec = make_spec(root / ".slim" / "spec" / "alpha.md", token="`approved`", approved=STAMP)
+    write_legacy(approvals, root, "alpha.json", legacy_payload(root, spec))
+    before = spec.read_bytes()
+
+    result = run(root, approvals, "alpha")
+
+    assert result.returncode == 0, result.stderr
+    assert "already approved, unchanged" in result.stdout
+    assert "gate: allow" in result.stdout
+    assert spec.read_bytes() == before
+    assert not (approvals / spec_scope.repo_key(root)).exists()
