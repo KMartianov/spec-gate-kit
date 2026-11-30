@@ -10,7 +10,7 @@
 
 | Slug | Состояние | Назначение |
 |---|---|---|
-| `worktree-lanes-p0` | `approved` (2026-11-30; реализация 0.7.0) | repo-scoped approvals по common dir+project subpath, relative/content-addressed records, lane identity/policy, copy-only migration + `--prune-legacy`, revoke across project roots |
+| — | — | активных контрактов нет; следующая очередь — `docs-lifecycle-p0` |
 
 ## Очередь
 
@@ -23,6 +23,7 @@
 | Slug | Причина |
 |---|---|
 | `managed-supply-fix-p0` | завершён 0.6.0 (DoD b18c698; evidence commit 8ce5cf0, DONE сохранился под hybrid); schema v2/selection/verify/adopt/manage |
+| `worktree-lanes-p0` | завершён 0.7.0 (DoD 119e85e; evidence commit 75d3f9d, DONE сохранился под hybrid); repo-scoped approvals, lanes, 0.7.0 |
 | `freshness-hybrid-p0` | завершён (DoD 9ff65ed; evidence commit d3d5bf2, DONE сохранился под hybrid); policy hybrid/scope/head, evidence v3 |
 | `gate-integrity-p0` | завершён (DoD HEAD 81329c4; fixes b8a8554/10230f5/81329c4); trust anchors, approval truthfulness, logical paths, DoD-id, wave-run/TOCTOU |
 | `lifecycle-conflicts-p0` | завершён (HEAD 3761e99); retire/aging/conflicts/drafts отгружены |
