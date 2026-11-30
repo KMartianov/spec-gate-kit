@@ -33,6 +33,7 @@
 | P1 | `lane-followups-p0` | `spec-preflight` читает lane policy; guard/cleanup для removed-lane legacy. | M | — |
 | P2 | `supply-restructure-p0` | File↔directory restructure: repair/миграция или формальное решение «не поддерживаем». | M/L | — |
 | P2 | `docs-assurance-p0` | `docs-fresh` в CI; optional DoD для `profile: release`; решение по ADR-контенту; убрать историческую P1-формулировку README (wave-дедуп уже есть). | S/M | — |
+| P2 | `agents-pack-sync-p0` | Привести `agents` pack и снапшоты к текущему roster: убрать `librarian_append.md` (байт-идентичен `explorer_append.md`), добавить `docs-writer`/`noesis` append или объявить pack замороженным; обновить снапшоты `AGENTS.md`/`oh-my-opencode-slim.json` (живой preset `main`, 6 custom agents против `big-pickle`, 4 в ките). | S | — |
 | P2 | `release-1.0-p0` | Политика совместимости CLI/схем, deprecation, upgrade/uninstall, security-model statement, LICENSE, `ARCH.md` кита, финальная синхронизация docs. | M | Human docs/ARCH/LICENSE |
 | P3 | — | oclab HARD-субстрат (внешний, `research/OCLAB-REQUEST.md`), Napalm adapter (внешний ADR). | — | Внешние проекты |
 
