@@ -10,7 +10,7 @@
 
 | Slug | Состояние | Назначение |
 |---|---|---|
-| — | — | активных контрактов нет; очередь пуста |
+| `docs-lifecycle-fix-p0` | `draft` (ожидает human approve; 0.8.1 patch) | regex path boundaries + DEBT hand-off for kit docs |
 
 ## Очередь
 
