@@ -26,7 +26,7 @@
 
 | Приоритет | Slug | Суть | Размер | Блокер |
 |---|---|---|---|---|
-| P0 | `selfhost-supply-p0` | Перевести живой `~/.config/opencode` на managed supply 0.8.1: backup, dry-run, adopt/replace, `install.sh --verify`, restart, smoke. Сейчас live plugin — 993 строки от 2026-09-28 против 1793 в ките; `docs-fresh`, `spec-preflight`, `wave-run`, `spec-retire`, `audit-verify` не установлены. | M | Бэкап и явное разрешение человека; локальные правки (`AGENTS.md`, `bin/docs-lint`) |
+| P0 | `selfhost-supply-p0` | Перевести живой `~/.config/opencode` на managed supply 0.8.3: backup, dry-run, adopt/replace, `install.sh --verify`, restart, smoke. Сейчас live plugin — 993 строки от 2026-09-28 против 1793 в ките; `docs-fresh`, `spec-preflight`, `wave-run`, `spec-retire`, `audit-verify` не установлены. | M | Бэкап и явное разрешение человека; локальные правки (`AGENTS.md`, `bin/docs-lint`) |
 | P0 | `pilot-adoption-p0` | Первый реальный пилот вне `optflow-seg`: установка, `spec-new`, approve, контракт, DoD, retire; отчёт о трении и список фиксов. | M | Человек выбирает проект и разрешает установку |
 | P1 | `evidence-namespace-p0` | `verify/<slug>/<id>.json` + dual-read legacy + copy-only миграция; обновить `spec-status`, `dod-run`, `wave-run`, `docs-lint`, `check_portability`, CI. Закрывает плоский store и cross-lane same-id. | L | — |
 | P1 | `supply-hardening-p0` | Блокировка параллельного `apply` (flock), `--empty-trash`, политика lockfile/`--frozen`, решение по case-insensitive FS. | M | — |
@@ -51,6 +51,7 @@ Windows/case-insensitive runtime (пока документируем как н�
 
 | Slug | Причина |
 |---|---|
+| `agents-upstream-sync-p0` | завершён 0.8.3 (DoD e880f29; evidence commit e850d4d); external OMOS 3.0.8 split: 5 built-in appends + 5 custom, `agents-custom`, `custom-agents.example.json`, 4 kit skills + 9 local, no vendored bundled skills, `check_portability skills`, installer warnings |
 | `agents-pack-sync-p0` | завершён 0.8.2 (DoD db4c29d; evidence commit db4c29d); explicit agents include, compact orchestrator prompt, docs-writer, skills, AGENTS snippet, legacy snapshots, portability checker/tests |
 | `managed-supply-fix-p0` | завершён 0.6.0 (DoD b18c698; evidence commit 8ce5cf0, DONE сохранился под hybrid); schema v2/selection/verify/adopt/manage |
 | `docs-lifecycle-fix-p0` | завершён 0.8.1 (DoD 2ed3708; evidence commit dd0bfaa, DONE сохранился под hybrid); regex boundary + DEBT handoff |
