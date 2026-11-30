@@ -10,7 +10,7 @@
 
 | Slug | Состояние | Назначение |
 |---|---|---|
-| `docs-lifecycle-fix-p0` | `draft` (ожидает human approve; 0.8.1 patch) | regex path boundaries + DEBT hand-off for kit docs |
+| — | — | активных контрактов нет; очередь пуста |
 
 ## Очередь
 
@@ -23,6 +23,7 @@
 | Slug | Причина |
 |---|---|
 | `managed-supply-fix-p0` | завершён 0.6.0 (DoD b18c698; evidence commit 8ce5cf0, DONE сохранился под hybrid); schema v2/selection/verify/adopt/manage |
+| `docs-lifecycle-fix-p0` | завершён 0.8.1 (DoD 2ed3708; evidence commit dd0bfaa, DONE сохранился под hybrid); regex boundary + DEBT handoff |
 | `docs-lifecycle-p0` | завершён 0.8.0 (DoD 4ea0a91; evidence commit 2000df8, DONE сохранился под hybrid); docs policy/lint/fresh/spec-new |
 | `worktree-lanes-p0` | завершён 0.7.0 (DoD 119e85e; evidence commit 75d3f9d, DONE сохранился под hybrid); repo-scoped approvals, lanes, 0.7.0 |
 | `freshness-hybrid-p0` | завершён (DoD 9ff65ed; evidence commit d3d5bf2, DONE сохранился под hybrid); policy hybrid/scope/head, evidence v3 |
