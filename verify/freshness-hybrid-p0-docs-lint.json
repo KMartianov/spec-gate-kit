@@ -1,0 +1,16 @@
+{
+  "check": "freshness-hybrid-p0-docs-lint",
+  "cmd": "python3 config/bin/docs-lint --spec freshness-hybrid-p0",
+  "exit_code": 0,
+  "started_at": "2026-11-30T00:01:55.279783+00:00",
+  "finished_at": "2026-11-30T00:01:55.388987+00:00",
+  "duration_s": 0.109,
+  "spec": ".slim/spec/freshness-hybrid-p0.md",
+  "spec_sha256": "a20d873d731dedcf4bb039d4630e609364f09e5bb51ec972483cb5ea8a3c8e6a",
+  "tail": "",
+  "git_head": "9ff65ed6de210dc6404a2bcc732f6bb7eec31afb",
+  "tree_dirty": false,
+  "scope_sha256": "b0c7b7add88cb13b579b1b57a3cd3484d8e2626883b85ef28f6cf0d610831b7b",
+  "scope_digest_algo": "v2",
+  "scope_dirty": false
+}
