@@ -33,7 +33,6 @@
 | P1 | `lane-followups-p0` | `spec-preflight` читает lane policy; guard/cleanup для removed-lane legacy. | M | — |
 | P2 | `supply-restructure-p0` | File↔directory restructure: repair/миграция или формальное решение «не поддерживаем». | M/L | — |
 | P2 | `docs-assurance-p0` | `docs-fresh` в CI; optional DoD для `profile: release`; решение по ADR-контенту; убрать историческую P1-формулировку README (wave-дедуп уже есть). | S/M | — |
-| P2 | `agents-pack-sync-p0` | Привести `agents` pack и снапшоты к текущему roster: убрать `librarian_append.md` (байт-идентичен `explorer_append.md`), добавить `docs-writer`/`noesis` append или объявить pack замороженным; обновить снапшоты `AGENTS.md`/`oh-my-opencode-slim.json` (живой preset `main`, 6 custom agents против `big-pickle`, 4 в ките). | S | — |
 | P2 | `release-1.0-p0` | Политика совместимости CLI/схем, deprecation, upgrade/uninstall, security-model statement, LICENSE, `ARCH.md` кита, финальная синхронизация docs. | M | Human docs/ARCH/LICENSE |
 | P3 | — | oclab HARD-субстрат (внешний, `research/OCLAB-REQUEST.md`), Napalm adapter (внешний ADR). | — | Внешние проекты |
 
@@ -52,6 +51,7 @@ Windows/case-insensitive runtime (пока документируем как н�
 
 | Slug | Причина |
 |---|---|
+| `agents-pack-sync-p0` | завершён 0.8.2 (DoD db4c29d; evidence commit db4c29d); explicit agents include, compact orchestrator prompt, docs-writer, skills, AGENTS snippet, legacy snapshots, portability checker/tests |
 | `managed-supply-fix-p0` | завершён 0.6.0 (DoD b18c698; evidence commit 8ce5cf0, DONE сохранился под hybrid); schema v2/selection/verify/adopt/manage |
 | `docs-lifecycle-fix-p0` | завершён 0.8.1 (DoD 2ed3708; evidence commit dd0bfaa, DONE сохранился под hybrid); regex boundary + DEBT handoff |
 | `docs-lifecycle-p0` | завершён 0.8.0 (DoD 4ea0a91; evidence commit 2000df8, DONE сохранился под hybrid); docs policy/lint/fresh/spec-new |
