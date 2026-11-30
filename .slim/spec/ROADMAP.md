@@ -10,13 +10,12 @@
 
 | Slug | Состояние | Назначение |
 |---|---|---|
-| — | — | активных контрактов нет; следующая очередь — `worktree-lanes-p0` |
+| `worktree-lanes-p0` | `draft` (ожидает human approve; @council approve 2026-11-30) | repo-scoped approvals по common dir+project subpath, relative/content-addressed records, lane identity/policy, copy-only migration + `--prune-legacy`, revoke across project roots |
 
 ## Очередь
 
 | Slug | Назначение |
 |---|---|
-| `worktree-lanes-p0` | repo-scoped approvals, root-relative spec, namespaced evidence, lane-check |
 | `docs-lifecycle-p0` | `docs_profile` из `ARCH.md`, минимальный `spec-new`, docs-fresh только при потребителе |
 
 ## Архив
