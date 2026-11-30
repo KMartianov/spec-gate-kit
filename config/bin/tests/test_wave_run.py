@@ -37,7 +37,7 @@ def dod(*checks: tuple[str, str]) -> str:
     return json.dumps({"checks": [{"id": cid, "cmd": cmd} for cid, cmd in checks]})
 
 
-#: A stand-in for bin/dod-run: writes evidence v2 for the requested --only id,
+#: A stand-in for bin/dod-run: writes evidence v3 for the requested --only id,
 #: echoes the timeout into ``tail``, and honours two failure switches.  ``spec``
 #: is root-relative, exactly like the real dod-run.
 FAKE_DOD_RUN = r'''#!/usr/bin/env python3
@@ -78,6 +78,8 @@ record = {
     "git_head": None,
     "tree_dirty": False,
     "scope_sha256": "e" * 64,
+    "scope_digest_algo": "v2",
+    "scope_dirty": False,
 }
 out.write_text(json.dumps(record) + "\n", encoding="utf-8")
 print(check_id + ": exit=" + str(exit_code) + " -> verify/" + check_id + ".json")
@@ -117,6 +119,19 @@ def make_project(ws: Path) -> Path:
     (root / "src" / "common.py").write_text("# common\n", encoding="utf-8")
     git(root, "init", "-q")
     git(root, "add", "-A")
+    git(
+        root,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-q",
+        "-m",
+        "fixture",
+    )
     return root
 
 
@@ -320,6 +335,9 @@ def test_execute_writes_member_evidence_with_provenance(ws: Path) -> None:
     assert member["scope_sha256"] == spec_scope.scope_digest(
         root, spec_scope.parse_scope(beta_text)
     )
+    # evidence v3: the member's own algorithm marker and scope-dirty attestation
+    assert member["scope_digest_algo"] == "v2"
+    assert member["scope_dirty"] is False
     # provenance is explicit about the substitution
     assert member["via"] == "wave-run"
     assert member["wave_id"] == payload["wave_id"]
@@ -327,6 +345,39 @@ def test_execute_writes_member_evidence_with_provenance(ws: Path) -> None:
     assert member["executed_cmd"] == alpha_cmd
     assert member["executed_spec"] == ".slim/spec/alpha.md"
     assert member["representative_id"] == "a1"
+
+
+def test_member_scope_dirty_is_member_specific(ws: Path) -> None:
+    """A dirty member scope is attested per member and never refused.
+
+    ``alpha`` declares ``src/**`` and ``beta`` declares ``lib/**``; the untracked
+    file lives in ``lib/`` only.  The member evidence must carry ``beta``'s own
+    ``scope_dirty`` (true), not the representative's clean view -- and the write
+    must happen anyway (a dirty scope yields VERIFY later, never a skipped run).
+    """
+    root = make_project(ws)
+    wave_cli = install_cli(ws)
+    env = cli_env(ws)
+    beta_scope = '{"allow": ["lib/**"], "deny": []}'
+    alpha = write_spec(root, "alpha", dod_body=dod(("a1", "pytest tests -q")))
+    beta = write_spec(root, "beta", scope=beta_scope, dod_body=dod(("b1", "pytest tests -q")))
+    approve(root, ws, alpha)
+    approve(root, ws, beta)
+    (root / "lib").mkdir()
+    (root / "lib" / "untracked.py").write_text("# new\n", encoding="utf-8")
+
+    result = run(root, env, "--execute", "--json", cli=wave_cli)
+    assert result.returncode == 0, result.stdout + result.stderr
+    outcome = json.loads(result.stdout)["results"][0]
+    assert outcome["members_written"] == ["verify/b1.json"]
+    assert outcome["members_skipped"] == []
+
+    member = json.loads((root / "verify" / "b1.json").read_text(encoding="utf-8"))
+    assert member["scope_digest_algo"] == "v2"
+    assert member["scope_dirty"] is True
+    assert member["scope_sha256"] == spec_scope.scope_digest(
+        root, spec_scope.parse_scope(beta.read_text(encoding="utf-8"))
+    )
 
 
 def test_execute_injected_dod_run_failure_writes_no_member_evidence(ws: Path) -> None:

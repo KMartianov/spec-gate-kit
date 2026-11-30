@@ -44,21 +44,35 @@ store stays host-local and is only written by the human-only ``spec-approve``.
 timeout is 900 seconds; a timed-out command is recorded with ``exit_code: 124``
 and ``"timeout": true``.
 
-Evidence schema v2 (UTF-8, exactly these keys, ``timeout`` added only on
-timeout; the attestation triple is captured ONCE before any check runs so the
-run's own build artifacts cannot influence it -- GOV-4):
+Evidence schema v3 (UTF-8, exactly these keys, ``timeout`` added only on
+timeout; the attestation quintuple is captured ONCE, via
+``spec_scope.worktree_snapshot``, before any check runs so the run's own build
+artifacts cannot influence it -- GOV-4):
 
     {"check", "cmd", "exit_code", "started_at", "finished_at", "duration_s",
      "spec", "spec_sha256", "tail",
-     "git_head": "<40-hex|null>", "tree_dirty": <bool>, "scope_sha256": "<64-hex|null>"}
+     "git_head": "<40-hex|null>", "tree_dirty": <bool>,
+     "scope_sha256": "<64-hex|null>", "scope_digest_algo": "v2",
+     "scope_dirty": <bool>}
 
 ``spec`` is the contract's root-relative POSIX path (``.slim/spec/<name>.md``),
 so evidence stays portable across clones; the overwrite guard still accepts
 records written by older versions (legacy absolute ``spec``, dual-accept).
 ``git_head`` is ``git rev-parse --verify HEAD`` (null outside a repo / without
-commits); ``tree_dirty`` is true when changes exist outside ``.slim/spec`` and
-``verify``; ``scope_sha256`` digests the tracked files covered by the spec's
-``scope`` fence. ``tail`` holds the last 2000 combined stdout+stderr characters.
+commits); ``tree_dirty`` is true when changes exist outside the governance zones
+(``.slim/spec``, ``.slim/drafts``, ``verify``); ``scope_sha256`` is the digest v2
+of the tracked files covered by the spec's own ``scope`` fence (governance zones
+always excluded); ``scope_digest_algo`` is its algorithm marker (``"v2"``, the
+only value this tool writes) and ``scope_dirty`` is the mandate-specific dirty
+view of the same worktree (tracked/untracked non-ignored paths inside the scope,
+both paths of a rename/copy; no git fails closed to true).
+
+A dirty scope is **recorded, never refused**: the run still executes and the
+record stays truthful.  Under the ``hybrid`` freshness policy such evidence
+simply makes the contract ``VERIFY`` (never ``DONE``); the ``scope`` model
+ignores the flag (it compares digests) and ``head`` governs by ``tree_dirty``.
+New runs write v3 only; older v2 records remain readable by ``spec-status``.
+``tail`` holds the last 2000 combined stdout+stderr characters.
 Exit status is 0 iff every selected check exited 0, else 1; 2 when no valid
 approval backs the spec (nothing ran, nothing was written).
 Evidence is written atomically (same-directory temp + ``os.replace``) and read
@@ -121,8 +135,9 @@ USAGE = """Usage:
             [--list] [--json] [--help]
 
 Run the spec's machine-readable ``dod`` checks and write
-``<root>/verify/<id>.json`` evidence for each (v2: git_head, tree_dirty,
-scope_sha256 attest the code revision). ``--spec`` takes a path or the slug of
+``<root>/verify/<id>.json`` evidence for each (v3: git_head, tree_dirty,
+scope_sha256, scope_digest_algo and scope_dirty attest the code revision and
+the run's scope cleanliness). ``--spec`` takes a path or the slug of
 an active contract; index, undeclared and archive/** files are refused.
 A valid approval for the spec's current bytes is required first: without one the
 tool exits 2 with ``error: no valid approval`` and writes nothing. The store is
@@ -469,10 +484,14 @@ def run_check(root: Path, spec: Path, digest: str, check: dict, timeout: int, at
         "spec": spec_scope.spec_rel(root, spec),
         "spec_sha256": digest,
         "tail": output[-TAIL_LIMIT:],
-        # Evidence v2 (GOV-4): the revision attestation captured before the run.
+        # Evidence v3 (GOV-4): the revision + scope attestation captured once
+        # before the run.  ``scope_dirty`` is recorded truthfully, never
+        # refused: a dirty scope makes the contract VERIFY, not DONE.
         "git_head": attestation["git_head"],
         "tree_dirty": attestation["tree_dirty"],
         "scope_sha256": attestation["scope_sha256"],
+        "scope_digest_algo": attestation["scope_digest_algo"],
+        "scope_dirty": attestation["scope_dirty"],
     }
     if timed_out:
         record["timeout"] = True
@@ -588,8 +607,9 @@ def main(argv: list[str]) -> int:
 
     checks = parse_dod_checks(text)
 
-    # Evidence v2 (GOV-4): capture the revision attestation ONCE, before the
-    # first check runs, so build caches / artifacts cannot influence it.
+    # Evidence v3 (GOV-4): capture the revision + scope attestation ONCE,
+    # before the first check runs, so build caches / artifacts cannot influence
+    # it.  ``worktree_snapshot`` supplies all five fields dod-run stores.
     attestation = spec_scope.worktree_snapshot(root, spec_scope.parse_scope(text))
 
     selected = checks

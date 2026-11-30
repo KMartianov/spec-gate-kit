@@ -32,9 +32,25 @@ An approval is valid iff a record for the project names the same spec whose
 ``spec_sha256`` equals the sha256 of the current spec bytes AND the spec is
 active (GOV-3). Evidence is *present* when ``verify/<id>.json`` exists and its
 ``spec_sha256`` matches; a check is *passing* only when it is present, exits 0
-and is fresh (GOV-4): its ``git_head`` equals the current ``HEAD`` and its
-``tree_dirty`` is false. Legacy evidence without ``git_head`` is stale by
-definition, so the state falls back to ``VERIFY``.
+and is *fresh* (GOV-4) under the project's freshness model (``ARCH.md``
+``kit-policy`` ``freshness.model``):
+
+    hybrid (default)  evidence v3 (``scope_digest_algo: "v2"``, ``scope_dirty``
+                      false, ``git_head`` an ancestor of HEAD) + unchanged
+                      current scope digest + a clean scope now; a commit of
+                      ``verify/**`` or an unrelated commit never stales it
+    scope             the current ``scope_sha256`` equals the recorded one (no
+                      ancestry; live optflow-seg compatibility); legacy
+                      evidence without a digest falls back to the HEAD rule
+    head              the legacy HEAD rule: ``git_head == HEAD`` and
+                      ``tree_dirty`` false
+
+Every check row carries the attested ``scope_digest_algo``/``scope_dirty`` and
+the computed ``stale_reason`` list; the report names the model.  Legacy v2
+evidence is stale under ``hybrid`` (the algorithm marker is missing), so the
+state falls back to ``VERIFY`` instead of a silent ``DONE``.  An invalid
+``ARCH.md`` policy has no model to apply, so it is a hard, clean error
+(``spec-status: error: ...``, exit 1), never a guessed default.
 
 The state and the check rows are rendered by ``spec_scope.evidence_state`` --
 the one renderer shared with ``contract_state``/``spec-retire`` -- so two
@@ -107,14 +123,16 @@ Report the derived Doc-Driven lifecycle state (INTAKE, SPEC_DESIGN, APPROVED,
 VERIFY, DONE) per active contract spec. The tool is read-only: nothing is ever
 written. A broken (malformed/unsafe/duplicate-id) 'dod' block is the explicit
 INVALID state: it is never shown as APPROVED/DONE and the exit code is 1.
+Freshness follows ARCH.md 'kit-policy' 'freshness.model' (hybrid by default,
+or the project's scope/head); an invalid policy is a clean exit-1 error.
 
 <path>       project | subdirectory | spec file (default: cwd)
 --spec S     slug or path; slug lookup covers the active *.md files in
              .slim/spec first, then .slim/spec/archive/**. An archive file
              reports role=spec, active=no and state null (no lifecycle).
---brief      portfolio view: root/head/dirty, one line per active contract
-             (state, approval, checks passing/total, flags, retention), the
-             index:/undeclared: notes and orphans: evidence=N approval=M
+--brief      portfolio view: root/head/dirty/freshness, one line per active
+             contract (state, approval, checks passing/total, flags, retention),
+             the index:/undeclared: notes and orphans: evidence=N approval=M
              retired=R
 --aging-days N
              aging threshold in days for the stale-approval/old-draft flags
@@ -433,7 +451,9 @@ def build_report(
     Non-contracts (index/undeclared) and archived specs carry ``state: null``:
     they have no lifecycle (GOV-3/GOV-7).  A contract whose ``dod`` block is
     broken carries the explicit ``INVALID`` plus ``errors``; ``main`` turns that
-    into a hard failure (spec §3.8).
+    into a hard failure (spec §3.8).  ``freshness`` is the project's model
+    (``hybrid`` default), so the verdict can be audited; an invalid policy
+    raises ``PolicyError`` and ``main`` renders it as a clean error.
     """
     spec = spec.resolve()
     stamp_now = now if now is not None else now_utc()
@@ -458,6 +478,7 @@ def build_report(
         "archived": bool(state["archived"]),
         "spec_sha256": digest,
         "approval_record": state["approval_record"],
+        "freshness": state["freshness"],
         "declared": declared_state(text) if text is not None else None,
         "scope": scope_payload(text),
         "worktree": {"head": head, "dirty": dirty},
@@ -480,25 +501,41 @@ def build_report(
 
 
 def render_table(checks: list[dict]) -> str:
+    """Per-check rows: the hash/exit verdict plus the v3 freshness attestation.
+
+    ``algo``/``s.dirty`` are the evidence's *attested* ``scope_digest_algo`` and
+    ``scope_dirty``; ``stale`` is ``no``, ``—`` (no evidence) or the comma-joined
+    ``stale_reason`` tokens of the selected model, so the human view names the
+    exact failing conjunct instead of a bare yes.
+    """
     if not checks:
         return "checks      : (none declared)"
-    headers = ("id", "evidence", "hash", "exit", "stale")
-    rows: list[tuple[str, str, str, str, str]] = []
+    headers = ("id", "evidence", "hash", "exit", "algo", "s.dirty", "stale")
+    rows: list[tuple[str, str, str, str, str, str, str]] = []
     for check in checks:
         evidence = check["evidence"] or "—"
         if check["evidence"] is None:
             hash_cell = "—"
+            stale_cell = "—"
         else:
             hash_cell = "yes" if check["hash_matches"] else "no"
+            stale_cell = ",".join(check["stale_reason"]) if check["stale"] else "no"
         exit_cell = str(check["exit_code"]) if check["exit_code"] is not None else "—"
-        stale_cell = "yes" if check["stale"] else "no" if check["evidence"] is not None else "—"
-        rows.append((check["id"], evidence, hash_cell, exit_cell, stale_cell))
+        algo_cell = check["scope_digest_algo"] or "—"
+        attested_dirty = check["scope_dirty"]
+        dirty_cell = "—" if attested_dirty is None else ("yes" if attested_dirty else "no")
+        rows.append(
+            (check["id"], evidence, hash_cell, exit_cell, algo_cell, dirty_cell, stale_cell)
+        )
     widths = [len(header) for header in headers]
     for row in rows:
         for index, cell in enumerate(row):
             widths[index] = max(widths[index], len(cell))
-    fmt = "  {:<%d}  {:<%d}  {:<%d}  {:<%d}  {:<%d}" % tuple(widths)
-    lines = ["checks (id | evidence | hash | exit | stale):", fmt.format(*headers)]
+    fmt = "  ".join(f"{{:<{width}}}" for width in widths)
+    lines = [
+        "checks (id | evidence | hash | exit | algo | s.dirty | stale):",
+        fmt.format(*headers),
+    ]
     for row in rows:
         lines.append(fmt.format(*row))
     return "\n".join(lines)
@@ -520,6 +557,10 @@ def print_human(report: dict) -> None:
     print(f"{'approval':<11}: {report['approval_record'] if report['approval_record'] else '—'}")
     worktree = report["worktree"]
     print(f"{'worktree':<11}: head={worktree['head'] or '—'} dirty={worktree['dirty']}")
+    print(
+        f"{'freshness':<11}: {report['freshness']} "
+        "(ARCH.md kit-policy freshness.model; hybrid is the default)"
+    )
     declared = report["declared"]
     if declared is None:
         print(f"{'declared':<11}: —")
@@ -544,11 +585,13 @@ def print_brief(
     head: str | None,
     dirty: bool,
     orphans: dict[str, list[str]],
+    freshness: str,
 ) -> None:
     """Portfolio view: one line per active contract plus the orphan counts."""
     print(f"{'root':<7}: {root}")
     print(f"{'head':<7}: {head or '—'}")
     print(f"{'dirty':<7}: {'yes' if dirty else 'no'}")
+    print(f"{'fresh':<7}: {freshness}")
     contracts = 0
     for report in reports:
         if report["role"] == "spec" and report["active"]:
@@ -674,11 +717,11 @@ def main(argv: list[str]) -> int:
         die("give either a spec file path or --spec, not both")
 
     try:
-        spec_scope.read_kit_policy(root)
+        model = spec_scope.freshness_model(root)
     except spec_scope.PolicyError as exc:
-        # Fail-safe display default ("task") is applied per report; the broken
-        # project policy itself is always surfaced (spec §3.2).
-        print(f"spec-status: warning: {exc}", file=sys.stderr)
+        # No model to apply: a guessed default could show a silent DONE.  The
+        # policy reader is the only authority (spec §3.1/§3.5).
+        die(str(exc))
 
     head = spec_scope.git_head(root)
     dirty = spec_scope.tree_dirty(root)
@@ -699,19 +742,24 @@ def main(argv: list[str]) -> int:
             ("undeclared", spec) for spec in undeclared
         ]
 
-    reports = [
-        build_report(
-            root,
-            spec,
-            head,
-            dirty,
-            aging_days=aging_days,
-            now=stamp_now,
-            shared=shared,
-            approvals_dir=approvals_dir,
-        )
-        for spec in selected
-    ]
+    try:
+        reports = [
+            build_report(
+                root,
+                spec,
+                head,
+                dirty,
+                aging_days=aging_days,
+                now=stamp_now,
+                shared=shared,
+                approvals_dir=approvals_dir,
+            )
+            for spec in selected
+        ]
+    except spec_scope.PolicyError as exc:
+        # A policy edited between the probe and the render is still a clean
+        # error, never a traceback (spec §3.1).
+        die(str(exc))
     for report in reports:
         # Project-wide view, repeated in every report (backward compatible);
         # ``retired`` is the sanctioned-retire bucket, kept apart from orphans.
@@ -724,7 +772,7 @@ def main(argv: list[str]) -> int:
     if as_json:
         print(json.dumps(reports, ensure_ascii=False, indent=2))
     elif brief:
-        print_brief(root, reports, non_contracts, head, dirty, orphans)
+        print_brief(root, reports, non_contracts, head, dirty, orphans, model)
     else:
         if not reports:
             print("active contracts: none")

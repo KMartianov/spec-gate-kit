@@ -3,7 +3,9 @@
 Covers the ``portable-evidence-paths-p0`` contract on throwaway copies only:
 
 (i)   new evidence records carry a root-relative POSIX ``spec`` -- both the
-      per-check ``verify/<id>.json`` record and the ``--json`` payload;
+      per-check ``verify/<id>.json`` record and the ``--json`` payload -- and the
+      evidence v3 attestation fields (``scope_digest_algo = "v2"``,
+      ``scope_dirty``);
 (ii)  legacy absolute records are accepted by every dual-accept reader (the
       evidence overwrite guard and the approval lookup
       ``find_valid_approval`` / ``approved_scopes``) without changing the
@@ -50,6 +52,23 @@ REL_SPEC = ".slim/spec/alpha.md"
 SCOPE_OK = '{"allow": ["src/**"], "deny": []}'
 DOD_OK = '{"checks": [{"id": "smoke", "cmd": "true"}]}'
 STAMP = "2026-01-01T00:00:00+00:00"
+#: The exact evidence v3 key set (``timeout`` is added only on a timeout).
+EVIDENCE_V3_KEYS = {
+    "check",
+    "cmd",
+    "exit_code",
+    "started_at",
+    "finished_at",
+    "duration_s",
+    "spec",
+    "spec_sha256",
+    "tail",
+    "git_head",
+    "tree_dirty",
+    "scope_sha256",
+    "scope_digest_algo",
+    "scope_dirty",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -214,6 +233,35 @@ def test_new_evidence_record_uses_root_relative_spec(project: Path) -> None:
     ).hexdigest()
 
 
+def test_new_evidence_record_is_v3(project: Path) -> None:
+    """Exact v3 schema: the algorithm marker and the mandate-specific dirty flag."""
+    result = run_dod(project, "--spec", "alpha")
+
+    assert result.returncode == 0, result.stderr
+    record = read_record(evidence_file(project))
+    assert set(record) == EVIDENCE_V3_KEYS
+    assert record["scope_digest_algo"] == "v2"
+    assert record["scope_dirty"] is False
+    scope = spec_scope.parse_scope((project / REL_SPEC).read_text(encoding="utf-8"))
+    assert record["scope_sha256"] == spec_scope.scope_digest(project, scope)
+
+
+def test_new_evidence_payload_reports_v3_worktree(project: Path) -> None:
+    result = run_dod(project, "--spec", "alpha", "--json")
+
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert set(payload["worktree"]) == {
+        "git_head",
+        "tree_dirty",
+        "scope_sha256",
+        "scope_digest_algo",
+        "scope_dirty",
+    }
+    assert payload["worktree"]["scope_digest_algo"] == "v2"
+    assert payload["worktree"]["scope_dirty"] is False
+
+
 def test_json_payload_uses_root_relative_spec(project: Path) -> None:
     result = run_dod(project, "--spec", "alpha", "--json")
 
@@ -235,12 +283,16 @@ def test_stale_own_record_accepted_by_overwrite_guard(
     relative (new) -- is still our own evidence and may be overwritten."""
     spec = (project / REL_SPEC).resolve()
     recorded = str(spec) if legacy_field == "abs" else REL_SPEC
+    # A legacy v2-shaped record (no v3 fields) is replaced by a v3 one.
     write_evidence(project, {"spec": recorded, "spec_sha256": "0" * 64, "sentinel": True})
 
     result = run_dod(project, "--spec", "alpha")
 
     assert result.returncode == 0, result.stderr
     record = read_record(evidence_file(project))
+    assert set(record) == EVIDENCE_V3_KEYS
+    assert record["scope_digest_algo"] == "v2"
+    assert record["scope_dirty"] is False
     assert "sentinel" not in record
     assert record["spec"] == REL_SPEC
     assert temp_leftovers(project / "verify") == []

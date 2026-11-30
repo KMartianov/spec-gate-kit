@@ -1,6 +1,6 @@
 # spec-gate-kit — переносимый комплект управления спецификациями для OpenCode
 
-**Версия `0.4.1` · состояние контрактов — `config/bin/spec-status` · ревизии — `git log`**
+**Версия `0.5.0` · состояние контрактов — `config/bin/spec-status` · ревизии — `git log`**
 
 **Что это.** Самодостаточный набор механики «запрета кода без одобренной
 спецификации» для агентных сессий OpenCode: плагин Zero-Code Gate, CLI жизненного
@@ -30,9 +30,9 @@
 | `docs/` | доктрина и заметки | ADR `0000…0004`, Diátaxis-квадранты (`tutorials/`, `how-to/`, `reference/`, `explanation/`), `guides/`, `notes/`, `SPEC-OpenCode-Hardening.md` — **human-owned (GOV-2)** |
 | `research/` | исследовательские материалы + симуляция `research/sim/` | `M1…M4`, `S1…S6`, `SYNTHESIS.md`, `sim/` (скрипты + результаты) |
 | `.slim/spec/` | контракты самого кита, `notes/`, `archive/` | активные и архивные контракты — `config/bin/spec-status --brief`; очередь и назначение — `.slim/spec/ROADMAP.md` (индекс, не контракт); `notes/` — аудит |
-| `verify/` | DoD-evidence прогонов (`<id>.json`, schema v2) | **доказательство, не мусор**; число файлов не фиксируется |
+| `verify/` | DoD-evidence прогонов (`<id>.json`, schema v3) | **доказательство, не мусор**; число файлов не фиксируется |
 | `examples/` | сквозные примеры контрактов | `minimal/` (см. `examples/README.md`) |
-| `VERSION` | semver кита | `0.4.1` |
+| `VERSION` | semver кита | `0.5.0` |
 | `CHANGELOG.md` | история изменений | Keep a Changelog |
 | `install.sh` | managed-supply installer: plan / apply / verify / adopt | plan по умолчанию; см. §3 |
 | `.github/workflows/ci.yml` | CI: pytest + `node --test` + manifest + чекеры | см. §3 |
@@ -49,22 +49,22 @@ LOC здесь не фиксируются (они гниют): `wc -l <path>` �
 | `config/plugins/__tests__/spec-gate.test.ts` | Тесты гейта (`node --test`), включая raw `..`, symlinked anchors, gate-control |
 | `config/bin/spec-approve` | Одобрение контракта человеком: truthful `unchanged`/`recorded`/`needs-record`, `--restamp` с diff, `claimed_stamp` (audit), conflict-чек против valid approvals |
 | `config/bin/spec-revoke` | Отзыв одобрения (ревертит статус; удаляет записи только отозванных спек) |
-| `config/bin/spec-status` | `INTAKE → … → DONE`, read-only, multi-spec, `--json`, `--brief/--aging-days`, `--approvals-dir`/env; `INVALID` — exit 1 |
-| `config/bin/spec-retire` | `DONE → archive/**` без удаления; печатает исчезающий `deny`-set; `--done`/`--force` взаимоисключающие |
+| `config/bin/spec-status` | `INTAKE → … → DONE`, read-only, multi-spec, `--json`, `--brief/--aging-days`, `--approvals-dir`/env; freshness model, `algo`/`s.dirty`/`stale_reason`; `INVALID` — exit 1 |
+| `config/bin/spec-retire` | `DONE → archive/**` без удаления, policy-aware (`hybrid`/`scope`/`head`); печатает исчезающий `deny`-set; `--done`/`--force` взаимоисключающие |
 | `config/bin/spec-new` | Скаффолд проекта: спека, `.slim/drafts/`, Diátaxis-дерево, `docs/adr/`, README, `.gitignore`, `git init` |
-| `config/bin/dod-run` | Исполнение `dod`-чеков → `verify/<id>.json`; требует валидный approval, хранит store фиксированно (без flag/env), TOCTOU-проверка digest |
+| `config/bin/dod-run` | Исполнение `dod`-чеков → `verify/<id>.json` (v3: `scope_digest_algo`, `scope_dirty`); требует валидный approval, store фиксирован, TOCTOU-проверка digest |
 | `config/bin/docs-lint` | Линт контрактов: статус, `scope`, ADR-ссылки, коллизии `dod.id` |
 | `config/bin/spec-preflight` | Read-only pre-approval линт: deny-shadow, no-git/pattern warning, dod-history, policy, heavy-дубли |
-| `config/bin/wave-run` | Волна по контрактам; `--execute` гоняет representative через sibling `dod-run`, затем пишет member evidence с guard; store фиксирован |
+| `config/bin/wave-run` | Волна по контрактам; `--execute` гоняет representative через sibling `dod-run`, затем пишет member evidence v3 с guard; store фиксирован |
 | `config/bin/gate-off`, `config/bin/gate-on` | Локальный escape hatch (`<root>/.slim/GATE-OFF`) — только человеку |
-| `config/bin/spec_scope.py` | `scope`/glob, strict `dod` ids, `approval_conflicts`, единый `evidence_state`, resolver helper для CLI с flag/env |
+| `config/bin/spec_scope.py` | `scope`/glob, strict `dod` ids, `approval_conflicts`, единый `evidence_state`; `freshness_model`, `scope_digest`, `scope_dirty`, `is_ancestor` |
 | `config/tools/gov/check_portability.py` | Исполняемый чекер портируемости: `paths` / `config` / `install` (stdlib) |
 | `config/tools/gov/kit.py` | CLI managed supply: `build/plan/apply/verify/adopt`, exit 0/1/2/3 |
 | `config/tools/gov/kit_manifest.py` | Манифест, классификация, path safety, atomic apply, manifest last |
 | `config/tools/gov/scope_vectors.json` | Вектор-кейсы glob-семантики `scope` |
 
-**Тесты CLI** — `config/bin/tests/*.py` (16 файлов; число строк не фиксируется):
-`test_audit_verify.py`, `test_docs_lint.py`, `test_dod_run.py`,
+**Тесты CLI** — `config/bin/tests/*.py` (17 файлов; число строк не фиксируется):
+`test_audit_verify.py`, `test_docs_lint.py`, `test_dod_run.py`, `test_freshness.py`,
 `test_gate_marker.py`, `test_kit_install.py`, `test_kit_manifest.py`,
 `test_portable_paths.py`, `test_scope_parity.py`, `test_spec_approve.py`,
 `test_spec_new.py`, `test_spec_preflight.py`, `test_spec_retire.py`,
@@ -131,7 +131,9 @@ LOC здесь не фиксируются (они гниют): `wc -l <path>` �
   как `claimed_stamp` (audit; aging не двигает). `--all`/`--changed`
   пропускают её как `needs-record` (exit 3), пока человек не передаст
   `--record-missing` или `--restamp`. `--all`/`--changed` также пропускают DONE,
-  индексы и `undeclared`; `--include-done` снимает только DONE-фильтр. Запись
+  индексы и `undeclared`; `--include-done` снимает только DONE-фильтр. DONE
+  определяется по `freshness.model`: под `hybrid` коммит `verify/**` больше не
+  делает контракт открытым, поэтому `--all` пропускает и такой DONE. Запись
   `--restamp`/`recorded` несёт аддитивные поля `previous_sha256`, `scope_allow`,
   `scope_deny`, `dod_ids`, `retention`. Из сессии — только `/spec-approve`.
   Approval проверяет конфликты против **валидных** approvals: deny-shadow и
@@ -141,9 +143,20 @@ LOC здесь не фиксируются (они гниют): `wc -l <path>` �
 - **Черновики.** `.slim/drafts/**` — agent-writable, gitignored, не нормативная
   зона; `docs/**` она не открывает. `tree_dirty` исключает `.slim/drafts/**`
   симметрично `.slim/spec/**`, поэтому черновик не мешает `DONE`.
-- **Проектная политика.** `ARCH.md` (project-owned) может нести `kit-policy`:
-  `retention.default` = `task|standing`; invalid policy — warning, не тихий обход.
-  Tool-запись в `ARCH.md` и `.slim/GATE-OFF` — `gate-control` (только человек).
+- **Проектная политика.** `ARCH.md` (project-owned) несёт `kit-policy`:
+  `retention.default` = `task|standing` и `freshness.model` (см. ниже).
+  Отсутствие `freshness`/`model` — документированный `hybrid`; неизвестное
+  значение или тип — `PolicyError`. `spec-preflight` даёт warning, а
+  `spec-status`/`spec-retire`/`spec-approve --all` — clean error (exit 1), не
+  тихий `DONE`. Tool-запись в `ARCH.md` и `.slim/GATE-OFF` — `gate-control`
+  (только человек).
+- **optflow-seg precedence.** Kit **не** меняет `optflow-seg`, его
+  `documentation/agents/workflow.md`, `scope_sha256` и live
+  `~/.config/opencode/bin`; kit туда не устанавливается. Если kit когда-либо
+  будет установлен в `optflow-seg` или другой scope-проект, проект обязан
+  объявить `freshness.model: scope`; default `hybrid` не имеет права перебить
+  проектное значение. `scope` — явный project-policy override, а **не**
+  заявление о safety-equivalence глобальному cert (research M4/H2).
 - **Обзор портфеля.** `spec-status --brief` — одна строка на контракт;
   `--aging-days N` (default 30) двигает только пороги `stale-approval`/`old-draft`.
   Флаги: `retire-candidate`, `stale-approval`, `old-draft`, `shared-writer`,
@@ -158,7 +171,8 @@ LOC здесь не фиксируются (они гниют): `wc -l <path>` �
   approval для текущих байтов (иначе exit 2, ничего не исполняется и evidence не
   пишется), сверяет digest повторно прочитанных байтов перед первым чеком
   (TOCTOU guard), отклоняет destructive-команды до запуска (таймаут 900 с ⇒
-  `exit_code 124`) и пишет только `verify/<id>.json`. Store фиксирован
+  `exit_code 124`) и пишет только `verify/<id>.json`. Evidence v3 добавляет к
+  v2-ключам `scope_digest_algo: "v2"` и `scope_dirty`; store фиксирован
   (`spec_scope.APPROVALS_DIR`), без `--approvals-dir`/env. Id проверяется строго:
   `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`; unsafe/duplicate id — отказ в
   `spec-approve`/`dod-run`/`spec-preflight` и `INVALID` (exit 1) в `spec-status`;
@@ -168,20 +182,63 @@ LOC здесь не фиксируются (они гниют): `wc -l <path>` �
   исполнения. `--execute` запускает representative через sibling `dod-run`
   (sibling предпочтительнее `$PATH`), затем сам пишет evidence остальным членам:
   чужой/устаревший digest или unparseable member evidence не перезаписывается,
-  `spec` — root-relative; exit 1, если хоть одна группа отказана или не зелёная.
-- **Состояние выводится, не хранится** (`INTAKE → SPEC_DESIGN → APPROVED → VERIFY →
-  DONE`). `DONE` требует по каждому чеку `exit_code == 0`, совпадения `spec_sha256`,
-  `git_head == HEAD` и `tree_dirty == false`:
+  `spec` — root-relative. Member evidence тоже v3: `scope_digest_algo: "v2"` и
+  **свой** `scope_dirty`, снятый на plan-time, не унаследованный от
+  representative. Exit 1, если хоть одна группа отказана или не зелёная.
+- **Состояние выводится, не хранится** (`INTAKE → SPEC_DESIGN → APPROVED →
+  VERIFY → DONE`). `DONE` = валидный approval ∧ каждый чек `present` (совпадает
+  `spec_sha256`), `exit_code == 0` и fresh по выбранной модели. `spec-status` и
+  `contract_state` используют один renderer; индекс, `undeclared` и
+  `archive/**` дают `state: null` (archive — `active:false`), а `INVALID`
+  (битый/unsafe/duplicate `dod`) — hard error (exit 1), не отображение.
+- **Модели свежести** (`ARCH.md` `kit-policy` `freshness.model`; проектное
+  значение важнее kit default):
+  - `hybrid` (default kit): evidence снято на `X`; `X` — предок `HEAD`,
+    `tree_dirty=false` и `scope_dirty=false` **на момент evidence**, текущий
+    `scope_sha256` равен записанному, текущий scope чист, а
+    `scope_digest_algo="v2"`:
 
-  $$\text{stale} \;=\; \bigl(\text{ev\_head} \neq \text{HEAD}\bigr) \;\lor\; \text{tree\_dirty}$$
+    $$\begin{aligned}
+    \text{hybridFresh} &= [\text{ev.tree\_dirty}=\text{false}]
+      \land [\text{ev.scope\_dirty}=\text{false}]
+      \land [\text{ev.scope\_digest\_algo}=\text{"v2"}] \\
+    &\land \operatorname{ancestry}(\text{ev.git\_head}, \text{HEAD})
+      \land [\text{ev.scope\_sha256}=\operatorname{scopeDigest}_2(S)]
+      \land \lnot\operatorname{scopeDirty}(S)
+    \end{aligned}$$
 
-  `spec-status` и `contract_state` используют один renderer. Индекс,
-  `undeclared` и `archive/**` дают `state: null` (archive — `active:false`), а не
-  lifecycle; `INVALID` (битый/unsafe/duplicate `dod`) — hard error (exit 1), не
-  отображение.
+  - `scope`: live-модель `optflow-seg`. Если evidence несёт `scope_sha256` и
+    текущий digest доступен, сравнивается **только** он; ancestry, `tree_dirty`,
+    `scope_dirty` и `scope_digest_algo` игнорируются. Если evidence без
+    `scope_sha256` или текущий digest недоступен — legacy HEAD-fallback
+    (`git_head == HEAD`, `tree_dirty == false`).
+  - `head`: legacy HEAD-rule (`git_head == HEAD` ∧ `tree_dirty == false`); scope
+    не учитывается.
+  - Отсутствие `freshness`/`model` — `hybrid`; неизвестное значение/тип —
+    `PolicyError`: `spec-status`/`spec-retire`/`spec-approve --all` дают clean
+    error (exit 1), `spec-preflight` — warning; молчаливого DONE нет.
+- **Evidence v3 и scope-зоны.** v2-ключи сохранены; добавлены
+  `scope_digest_algo: "v2"` и `scope_dirty` (attested на момент прогона). v2
+  остаётся читаемым: под `hybrid` отсутствие algo — stale; под `scope` —
+  digest, если он есть, иначе HEAD; под `head` — legacy. `scope_digest`
+  считается по tracked-файлам, покрытым `scope`, и **всегда** исключает
+  `.slim/spec/**`, `.slim/drafts/**`, `verify/**`; `scope=None` — все tracked,
+  кроме governance. `scope_dirty` — tracked+untracked non-ignored изменения в
+  scope (`git status --porcelain -z --untracked-files=all`; rename/delete
+  проверяются по обоим путям; ignored и governance не считаются; без git —
+  `true`, fail-closed).
+- **Что это меняет.** Под `hybrid` коммит `verify/**` и коммиты вне scope
+  больше **не** старят DONE. Старят: изменение tracked-файла в scope,
+  untracked non-ignored файл в scope, грязный scope сейчас, `tree_dirty` или
+  `scope_dirty` на момент evidence, rebase/force-push/squash (`X` не предок),
+  отсутствие/чужой `scope_digest_algo`, отсутствие git. `spec-status` печатает
+  `freshness.model` и по каждому чеку `scope_digest_algo`, attested
+  `scope_dirty` и `stale_reason`; `spec-retire --done` работает после коммита
+  evidence под `hybrid`, а `spec-approve --all` такой DONE пропускает.
 
 - **Кто что может.** Агентам: `spec-new`, `spec-status` (`--brief`,
-  `--aging-days`, `--approvals-dir`), `spec-retire --done` (DONE/non-standing),
+  `--aging-days`, `--approvals-dir`; freshness/`stale_reason`), `spec-retire
+  --done` (DONE/non-standing; under `hybrid` after the evidence commit),
   `dod-run`, `docs-lint`, `spec-preflight`, `wave-run`. Только человеку:
   `spec-approve` (`--restamp`, `--record-missing`, `--include-done`),
   `spec-revoke`, `spec-retire --force`/standing, `gate-off`/`gate-on`,
@@ -246,10 +303,10 @@ CI (`.github/workflows/ci.yml`) на push/PR гоняет pytest, node-тест�
 | `файл:line` | Что заменить |
 |---|---|
 | `config/command/spec-approve.md:9` | Абсолютный путь в `!`-строке TUI-команды — на путь целевой машины. **Правит только человек**: файл лежит в `deny`-зоне `config/command/**`, агент писать в него не вправе (GOV-2). |
-| `config/AGENTS.md:487,489` | Пути Python-окружения (`~/ml_base/.venv`, `uv pip …`) |
-| `config/AGENTS.md:490,492` | Локальные проекты/conda (`~/Projects/…`, `~/.conda/envs/…`) |
-| `config/AGENTS.md:309-320` | Таблица моделей/ролей (`opencode-go/*`) и их варианты |
-| `config/AGENTS.md:363-367` | Таблица councillors (`@council`) |
+| `config/AGENTS.md:527,529` | Пути Python-окружения (`~/ml_base/.venv`, `uv pip …`) |
+| `config/AGENTS.md:530,532` | Локальные проекты/conda (`~/Projects/…`, `~/.conda/envs/…`) |
+| `config/AGENTS.md:349-360` | Таблица моделей/ролей (`opencode-go/*`) и их варианты |
+| `config/AGENTS.md:403-407` | Таблица councillors (`@council`) |
 | `config/opencode.json:5` | `permission.external_directory` (`*` deny, `~/Projects/**`, `/tmp/opencode/**`) — под вашу машину. Каталоги живой конфигурации OpenCode сюда добавлять **нельзя**. |
 | `config/opencode.json:318` | MCP `serena` (`command`) — бинарь берётся из `$PATH` |
 | `config/opencode.json:329` | MCP `jupyter` (`JUPYTER_URL`, `JUPYTER_TOKEN`) |
@@ -262,9 +319,9 @@ CI (`.github/workflows/ci.yml`) на push/PR гоняет pytest, node-тест�
 | `docs/**` | **human-owned (GOV-2)**: агент не трогает; редактирует человек в редакторе |
 
 Проверка (read-only): `python3 config/tools/gov/check_portability.py paths`.
-Чекер даёт `rc=0` — `0` нарушений и информационные `note:` на этом снимке:
-`41` `[doctrine]` + `5` `[code]` (упоминания `~/.config/opencode`) и `35`
-`[evidence-inactive]` (доказательства архивных контрактов); как нарушения они не
+Чекер даёт `rc=0` — `0` нарушений; информационные `note:` делятся на
+`[doctrine]` (упоминания `~/.config/opencode`), `[code]` и
+`[evidence-inactive]` (доказательства архивных контрактов). Как нарушения они не
 засчитываются, и их число растёт с `verify/**`.
 
 ---
@@ -276,7 +333,9 @@ CI (`.github/workflows/ci.yml`) на push/PR гоняет pytest, node-тест�
 - `python3 -m pytest config/bin/tests -q` — изоляция тестов; пути CLI
   резолвятся от `__file__`, не от живой машины.
 - `node --test config/plugins/__tests__/spec-gate.test.ts` — TS-паритет гейта.
-- `python3 config/tools/gov/kit.py build --check` — манифест совпадает с деревом.
+- `python3 config/tools/gov/kit.py build --check` — сверка source-манифеста с
+  деревом; после правок managed-файлов сначала `kit.py build`, иначе `--check`
+  красный (манифест не обновляется этим docs-изменением).
 - `python3 config/tools/gov/check_portability.py config` — снапшот харденизирован:
   в `permission.external_directory` нет каталогов живой конфигурации OpenCode;
   `bash` всех агентов — объектные карты без human-only CLI.
@@ -286,16 +345,23 @@ CI (`.github/workflows/ci.yml`) на push/PR гоняет pytest, node-тест�
 - `python3 config/bin/docs-lint` — без ERROR.
 
 **Почему `verify/**` трекается.** `.gitignore` существует и намеренно **не**
-игнорирует `verify/**`: это доказательство прогонов DoD (schema v2), а не мусор.
+игнорирует `verify/**`: это доказательство прогонов DoD (schema v3), а не мусор.
 Feedback-правило источника: editing spec invalidates approval **и** evidence, поэтому
-и то, и другое коммитится.
+и то, и другое коммитится. Под `hybrid` коммит `verify/**` больше не старит
+DONE: evidence привязано к коммиту-предку, а governance-зоны исключены из
+scope-digest.
+
+**Freshness (0.5.0).** Kit default — `hybrid`; `ARCH.md` может объявить
+`freshness.model: scope` (live `optflow-seg`) или `head` (legacy), и проектное
+значение важнее default. `optflow-seg` не модифицируется и не переустанавливается:
+его `documentation/agents/workflow.md`/`scope_sha256` остаются авторитетными, а
+при установке kit туда проект обязан объявить `scope` — `hybrid` не перебивает
+policy. Решение и формула зафиксированы в
+`.slim/spec/notes/freshness-hybrid-decision-2026-11-30.md`; human-owned ADR в
+`docs/**` не создавался.
 
 **Не решено (честно).**
-- **Freshness (A1) не реализована.** `scope_sha256` в evidence — дайджест
-  покрытых `scope` файлов, а не freshness-проверка: формула `DONE` в 0.4.1 его
-  **не** использует и не менялась (evidence v2). Выбор global cert / scope cert /
-  hybrid требует отдельного ADR и решения человека; код — только после него.
-- **Worktree/manifest — вне 0.4.1.** Worktree lanes, repo-scoped approvals,
+- **Worktree/manifest — вне 0.5.0.** Worktree lanes, repo-scoped approvals,
   namespaced evidence (`verify/<slug>/<id>.json`) и manifest selection/verify
   (`managed-supply-fix-p0`) этот релиз не меняет.
 - **F8 — политика `verify/**`.** Выбор tracked / untracked + `.gitignore` / внешнее
@@ -314,7 +380,7 @@ Feedback-правило источника: editing spec invalidates approval **
 
 ## 6. Честные ограничения
 
-- Гейт даёт **трение и аудит-след**, не безопасность. 0.4.1 закрывает
+- Гейт даёт **трение и аудит-след**, не безопасность. 0.5.0 закрывает
   **tool-path trust** для собственных якорей гейта: `write`/`edit`/MCP-writer
   больше не подменяют approval-запись, плагин, human-only CLI и audit-журнал
   (`trust-anchor`), а также не правят `GATE-OFF`/`ARCH.md` (`gate-control`). Но
@@ -323,9 +389,14 @@ Feedback-правило источника: editing spec invalidates approval **
   shell по-прежнему можно. `docs/**` защищён от файловых инструментов (включая
   symlink alias), но не от shell. Для устойчивости к противнику нужна
   ОС-изоляция (`bwrap`, uid-split), а не ещё один слой паттернов.
-- **0.4.1 не чинит** freshness/`scope_sha256` (нужно решение с ADR), worktree
-  lanes, repo-scoped approvals, namespaced evidence и manifest selection/verify.
-  Это отдельные контракты; здесь менялась только целостность гейта.
+- **Hybrid freshness — не сертификация безопасности.** Модель требует git:
+  без git evidence stale (`VERIFY`). Rebase/squash/force-push меняет ancestry —
+  `X` перестаёт быть предком `HEAD`, evidence нужно перезапустить. `scope` —
+  project-policy override с известным риском research M4/H2, **не** заявление о
+  safety-equivalence глобальному cert. Same-uid и `bash` остаются вне гарантий.
+- **0.5.0 не чинит** worktree lanes, repo-scoped approvals, namespaced evidence
+  и manifest selection/verify (`managed-supply-fix-p0`). Это отдельные
+  контракты; здесь менялась freshness-модель и согласованность CLI.
 - **Что гейт не держит.** Вложенный `.git` под gated root создаёт намеренную
   repo-границу и может работать как agent-writable off-switch (`findRoot`
   останавливается на `.git`); непокрытая конфигурация (`opencode.json`,
@@ -341,7 +412,7 @@ Feedback-правило источника: editing spec invalidates approval **
   хука, и фиксация хэшей в Git-релизах. Внешний якорь в самом плагине сознательно
   **не** делается (автономность, офлайн, риск дедлоков).
 - **Политика (d)-lite.** `verify/**` трекается как доказательство прогонов DoD
-  (schema v2): «релиз — это релиз только после `git push`». Удалённый репозиторий —
+  (schema v3): «релиз — это релиз только после `git push`». Удалённый репозиторий —
   граница доверия; локальный `.git` перезаписываем тем же пользователем.
 - **Одобрения host-local.** Записи одобрений
   (`~/.local/share/opencode/approvals/<rootHash>/<16hex>-<slug>.json`, где

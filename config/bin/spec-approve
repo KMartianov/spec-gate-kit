@@ -76,7 +76,9 @@ Target:
 Modes/flags:
   --all             approve every active contract of the current project;
                     indexes/undeclared are skipped (not a contract); contracts
-                    whose derived state is DONE are skipped too
+                    whose derived state is DONE are skipped too (DONE is
+                    decided under ARCH.md freshness.model: under the default
+                    hybrid a committed verify/** keeps a contract DONE)
   --changed         like --all, but skip specs that already have a valid record
   --list            print a read-only table (plus conflicts); never writes
                     (default with no target)
@@ -132,7 +134,8 @@ Fences:
 
 Exit codes:
   0  success (including --list; nothing refused or missing in --all/--changed)
-  1  input/resolution error, or a post-write gate confirmation failed
+  1  input/resolution error, an invalid ARCH.md kit-policy (the freshness model
+     of the DONE skip is unreadable), or a post-write gate confirmation failed
   2  refused: wrong class (index/undeclared), inactive location (archive),
      outside .slim/spec, an approval conflict, a duplicate fence, an invalid
      dod block, a stale approval without --restamp, or a --strict violation;
@@ -1125,12 +1128,23 @@ def run_bulk(root: Path, opts: dict, approvals_dir: Path) -> int:
         if kind != "spec":
             print(f"skipped {spec.stem} (not a contract)")
             continue
-        if not opts["include_done"] and spec_scope.contract_state(
-            root, spec, approvals_dir
-        ) == "DONE":
-            print(f"skipped {spec.stem} (DONE; pass --include-done to re-approve)")
-            skipped_done += 1
-            continue
+        if not opts["include_done"]:
+            try:
+                state = spec_scope.contract_state(root, spec, approvals_dir)
+            except spec_scope.PolicyError as exc:
+                # The DONE skip is decided under the project's freshness model;
+                # with an invalid ARCH.md there is no model, so the batch cannot
+                # tell terminal contracts from open ones (spec §3.1).  Clean
+                # error, nothing written.
+                die(
+                    f"cannot derive the state of {spec.stem}: {exc}; the freshness "
+                    "model in ARCH.md is invalid -- fix the policy and re-run "
+                    "(nothing was approved)"
+                )
+            if state == "DONE":
+                print(f"skipped {spec.stem} (DONE; pass --include-done to re-approve)")
+                skipped_done += 1
+                continue
         if opts["changed"]:
             _record_path, record = spec_scope.find_valid_approval(
                 root, spec, approvals_dir

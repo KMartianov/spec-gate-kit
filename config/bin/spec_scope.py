@@ -20,7 +20,9 @@ Public surface (see the approved spec §3.8):
     classify          -- ``spec`` | ``index`` | ``undeclared`` (fail-closed)
     specs_and_indexes -- (contracts, indexes, undeclared) split
     tracked_files     -- ``git ls-files`` relative POSIX paths
-    scope_digest      -- digest of tracked files covered by a scope (GOV-4)
+    scope_digest      -- digest v2 of tracked files covered by a scope (GOV-4)
+    scope_dirty       -- tracked/untracked non-ignored changes inside a scope
+    is_ancestor       -- commit ancestry (``git merge-base --is-ancestor``)
     approved_scopes   -- active valid contracts with their mandate (GOV-1/3/7)
 
 Extra helpers used by the tools and the harness: ``scope_report``,
@@ -36,6 +38,8 @@ with a given info string, with 1-based opener lines), ``canon_command``
 
 Lifecycle/conflict helpers (spec §3.2, §3.3, §3.6): ``read_kit_policy`` and
 ``PolicyError`` (project policy from the ``kit-policy`` fence of ``ARCH.md``),
+``FRESHNESS_MODELS`` and ``freshness_model`` (the ``freshness.model`` of that
+policy: ``hybrid`` by default, or the project's ``scope``/``head`` override),
 ``retention_for`` and ``retention_problem`` (the spec's ``Retention`` header),
 ``Conflict`` and ``approval_conflicts`` (candidate vs *valid* approvals:
 deny-shadow, shared-writer, dod-history, invalid-check, plus the
@@ -46,6 +50,10 @@ deny-shadow, shared-writer, dod-history, invalid-check, plus the
 and the explicit ``INVALID`` value when the ``dod`` block is malformed, an id
 is unsafe or an id is duplicated -- the ``errors`` key carries the concrete
 messages, so callers never have to treat a broken ``dod`` as ``APPROVED``.
+Freshness is decided by the project's ``freshness.model`` (``hybrid`` default,
+``scope`` for live-compatible projects, ``head`` for legacy); the result adds
+``freshness`` and every check carries ``scope_digest_algo``, ``scope_dirty``
+and ``stale_reason``.
 
 Approval-store helpers: ``approvals_dir_from`` (one resolver: explicit
 argument, then ``OPENCODE_APPROVALS_DIR``, then :data:`APPROVALS_DIR`),
@@ -79,6 +87,25 @@ APPROVALS_DIR = HOME / ".local" / "share" / "opencode" / "approvals"
 SPEC_REL = Path(".slim") / "spec"
 ARCHIVE_REL = SPEC_REL / "archive"
 VERIFY_REL = Path("verify")
+
+#: Algorithm marker of :func:`scope_digest`, written to evidence v3 as
+#: ``scope_digest_algo`` (spec §3.2/§3.4).  Evidence without this exact marker
+#: is legacy and cannot be fresh under the ``hybrid`` model; the ``scope``
+#: model deliberately ignores the marker (live ``optflow-seg`` compatibility).
+scope_digest_algo = "v2"
+
+#: Governance/lifecycle zones excluded from the scope digest and from
+#: ``scope_dirty`` (spec §3.2/§3.6 invariant 5).  A commit touching only these
+#: zones never stales evidence; ``scope=None`` still means "all tracked files
+#: except these".
+_GOVERNANCE_ZONES = (
+    SPEC_REL.as_posix(),
+    (Path(".slim") / "drafts").as_posix(),
+    VERIFY_REL.as_posix(),
+)
+
+#: The closed set of ``freshness.model`` values (spec §3.1/§3.4).
+FRESHNESS_MODELS = ("hybrid", "scope", "head")
 
 #: Reserved status tokens: a file declaring one of these is an index, not a
 #: contract (GOV-7).  The set is closed; it grows only with a new spec.
@@ -617,15 +644,35 @@ def active_specs(root: Path) -> list[Path]:
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str] | None:
+    """Run one git command under ``root``; ``None`` when git cannot be run.
+
+    ``surrogateescape`` keeps odd (non-UTF-8) path names readable instead of
+    raising, so a caller can still fail closed on an unparsable entry.
+    """
     try:
         return subprocess.run(
             ["git", "-C", str(root), *args],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
             timeout=120,
         )
     except (OSError, subprocess.SubprocessError):
         return None
+
+
+def _governance_path(rel: str) -> bool:
+    """True for ``.slim/spec/**``, ``.slim/drafts/**`` and ``verify/**``.
+
+    Git reports an untracked directory as one trailing-slash entry (``verify/``,
+    ``.slim/``); the slash is stripped first so a collapsed governance directory
+    classifies like its children.  ``.slim/`` itself is deliberately **not**
+    governance: ``.slim/GATE-OFF`` and ``.slim/worktrees/**`` must stay visible
+    (``scope_dirty`` asks git for ``--untracked-files=all``, so ordinary
+    untracked trees are expanded into their individual files anyway).
+    """
+    rel = rel.rstrip("/")
+    return any(rel == zone or rel.startswith(zone + "/") for zone in _GOVERNANCE_ZONES)
 
 
 def git_head(root: Path) -> str | None:
@@ -635,6 +682,40 @@ def git_head(root: Path) -> str | None:
         return None
     head = proc.stdout.strip()
     return head or None
+
+
+#: A full object name: SHA-1 (40 hex) or the SHA-256 repo format (64 hex).
+_FULL_HASH_RE = re.compile(r"^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$")
+
+
+def _full_hash(value: object) -> str | None:
+    """Lower-cased full 40/64-hex object name, else None (short/odd rejected)."""
+    if isinstance(value, str) and _FULL_HASH_RE.match(value):
+        return value.lower()
+    return None
+
+
+def is_ancestor(root: Path, ancestor: str | None, head: str | None) -> bool:
+    """True iff ``ancestor`` is ``head`` or an ancestor of it (spec §3.3).
+
+    $$
+    \\operatorname{ancestry}(X,H) = [X=H] \\lor
+      \\operatorname{git\\ merge\\text{-}base\\ --is\\text{-}ancestor}(X,H)=0
+    $$
+
+    Both arguments must be full object names (40-hex SHA-1 or 64-hex SHA-256);
+    ``None``, a short hash or any other non-hash value is ``False``.  A git
+    failure (unknown object, no repository) is also ``False`` -- the caller
+    never treats "cannot prove ancestry" as fresh.
+    """
+    left = _full_hash(ancestor)
+    right = _full_hash(head)
+    if left is None or right is None:
+        return False
+    if left == right:
+        return True
+    proc = _git(root, "merge-base", "--is-ancestor", left, right)
+    return proc is not None and proc.returncode == 0
 
 
 def tree_dirty(root: Path) -> bool:
@@ -674,18 +755,29 @@ def tracked_files(root: Path) -> list[str]:
 
 
 def scope_digest(root: Path, scope: Scope | None) -> str | None:
-    """``scope_sha256``: digest of tracked files covered by ``scope`` (GOV-4).
+    """``scope_sha256`` (digest v2): tracked files covered by ``scope`` (GOV-4).
 
     $$
-
     \\operatorname{scope\\_sha256} = \\operatorname{SHA256}\\Bigl(
         \\operatorname{concat}_{p \\in S}
         \\bigl[\\ \\operatorname{SHA256}(\\operatorname{bytes}(p))
         \\;\\|\\; \\texttt{0x00} \\;\\|\\; p \\;\\|\\; \\texttt{0x0A}\\ \\bigr]\\Bigr)
+    $$
 
-    with $S = \\operatorname{sort}(\\operatorname{tracked}(r) \\cap
-    \\operatorname{scope})$; ``None`` when git is unavailable.  A ``None`` scope
-    means "all tracked files".
+    with
+
+    $$
+    S = \\operatorname{sort}\\bigl(
+        \\operatorname{tracked}(r) \\cap \\operatorname{scope}
+        \\setminus \\{\\texttt{.slim/spec/**},\\ \\texttt{.slim/drafts/**},
+        \\ \\texttt{verify/**}\\}\\bigr)
+    $$
+
+    Governance zones are excluded **always** (even for ``scope=None`` or an
+    ``allow: ["**"]`` mandate), so a commit of the spec, a draft or the evidence
+    itself never changes the digest (spec §3.6 invariant 5).  ``None`` means "all
+    tracked files except governance"; the result is ``None`` when git is
+    unavailable (not a repository / no commits), never an empty-string sentinel.
     """
     files = tracked_files(root)
     if not files:
@@ -695,6 +787,7 @@ def scope_digest(root: Path, scope: Scope | None) -> str | None:
             return None
     if scope is not None:
         files = [name for name in files if scope_allows(scope, name)]
+    files = [name for name in files if not _governance_path(name)]
     files.sort()
     digest = hashlib.sha256()
     for name in files:
@@ -704,17 +797,72 @@ def scope_digest(root: Path, scope: Scope | None) -> str | None:
             content = b""
         digest.update(hashlib.sha256(content).digest())
         digest.update(b"\x00")
-        digest.update(name.encode("utf-8"))
+        digest.update(name.encode("utf-8", "surrogateescape"))
         digest.update(b"\n")
     return digest.hexdigest()
 
 
+def scope_dirty(root: Path, scope: Scope | None) -> bool:
+    """True when the worktree has a change inside ``scope`` (spec §3.2/§3.4).
+
+    Reads ``git status --porcelain -z --untracked-files=all`` and evaluates
+    **both** paths of a rename/copy (the destination and the origin), so moving
+    a tracked file out of -- or into -- the mandate is a change either way.  A
+    path is dirty when ``scope_allows(scope, path)``; ``scope=None`` means every
+    path outside the governance zones (``_governance_path``).  Ignored files are
+    not reported by git and therefore never count; so are ``.slim/spec/**``,
+    ``.slim/drafts/**`` and ``verify/**`` (invariant 5).
+
+    ``--untracked-files=all`` is deliberate: ``-unormal`` collapses a wholly
+    untracked ``.slim/`` tree into one ``?? .slim/`` entry, which cannot be
+    classified per zone and would mark a fresh project dirty.  Expanding every
+    untracked file lets the governance filter see ``.slim/spec/**``,
+    ``.slim/drafts/**`` and ``verify/**`` individually, while a non-governance
+    sibling such as ``.slim/GATE-OFF`` or ``.slim/worktrees/**`` still counts.
+
+    Fail-closed: git unavailable or the command failing returns ``True`` -- the
+    caller never treats "cannot prove clean" as fresh.
+    """
+    proc = _git(root, "status", "--porcelain", "-z", "--untracked-files=all")
+    if proc is None or proc.returncode != 0:
+        return True
+    fields = proc.stdout.split("\0")
+    index = 0
+    while index < len(fields):
+        entry = fields[index]
+        index += 1
+        if len(entry) < 3:  # "" after the final NUL, or an unparsable entry
+            continue
+        status = entry[:2]
+        paths = [entry[3:]]
+        if "R" in status or "C" in status:
+            # ``-z`` rename: ``XY <to>\0<from>\0`` -- both paths matter.
+            if index < len(fields) and fields[index]:
+                paths.append(fields[index])
+            index += 1
+        for rel in paths:
+            if not rel or _governance_path(rel):
+                continue
+            if scope is None or scope_allows(scope, rel):
+                return True
+    return False
+
+
 def worktree_snapshot(root: Path, scope: Scope | None) -> dict[str, object]:
-    """Attestation triple captured once before a dod-run (GOV-4)."""
+    """Attestation captured once before a dod-run (GOV-4, evidence v3).
+
+    The five keys are exactly what a writer stores: ``git_head``/``tree_dirty``
+    (the global revision attestation), ``scope_sha256`` plus
+    ``scope_digest_algo`` (:data:`scope_digest_algo`, i.e. ``"v2"``) and
+    ``scope_dirty`` (the mandate-specific view of the same worktree).  The
+    hybrid model requires all five to be present and clean.
+    """
     return {
         "git_head": git_head(root),
         "tree_dirty": tree_dirty(root),
         "scope_sha256": scope_digest(root, scope),
+        "scope_digest_algo": scope_digest_algo,
+        "scope_dirty": scope_dirty(root, scope),
     }
 
 
@@ -1274,21 +1422,33 @@ class PolicyError(ValueError):
 
 def _policy_defaults() -> dict:
     """Fresh copy of the documented defaults (never a shared mutable value)."""
-    return {"retention": {"default": "task"}}
+    return {
+        "retention": {"default": "task"},
+        "freshness": {"model": "hybrid"},
+    }
 
 
 def read_kit_policy(root: Path) -> dict:
     """The project's ``kit-policy`` object, or the documented defaults.
 
     ``<root>/ARCH.md`` is project-owned and optional: a missing file or a
-    missing ``kit-policy`` fence yields ``{"retention": {"default": "task"}}``.
+    missing ``kit-policy`` fence yields
+
+    ```json
+    {"retention": {"default": "task"}, "freshness": {"model": "hybrid"}}
+    ```
+
     The first fence whose info string is exactly ``kit-policy`` is parsed as
     JSON.  A missing ``retention``/``retention.default`` is filled with
-    ``"task"``; unknown top-level keys (``delivery``/``lane``/``docs`` and any
-    future ones) are preserved without validation.  Invalid JSON, a non-object
-    body, a non-object ``retention`` or a ``retention.default`` outside
-    :data:`RETENTION_VALUES` raise :class:`PolicyError` with a concrete
-    message -- never a silent coercion.
+    ``"task"`` and a missing ``freshness``/``freshness.model`` with
+    ``"hybrid"`` (spec §3.1: absence is the documented default, not an error).
+    Unknown top-level keys (``delivery``/``lane``/``docs`` and any future ones)
+    are preserved without validation, and unknown keys inside ``freshness`` are
+    preserved too.  Invalid JSON, a non-object body, a non-object
+    ``retention``/``freshness``, a ``retention.default`` outside
+    :data:`RETENTION_VALUES` or a ``freshness.model`` that is not a string in
+    :data:`FRESHNESS_MODELS` raise :class:`PolicyError` with a concrete message
+    -- never a silent coercion (`null` is a wrong type, not an absence).
     """
     path = Path(root) / "ARCH.md"
     try:
@@ -1327,9 +1487,35 @@ def read_kit_policy(root: Path) -> dict:
             errors.append(
                 f"'retention.default' must be one of {list(RETENTION_VALUES)}, got {value!r}"
             )
+    freshness = data.get("freshness")
+    if "freshness" not in data:
+        data["freshness"] = {"model": "hybrid"}
+    elif not isinstance(freshness, dict):
+        errors.append(f"'freshness' must be a JSON object, got {type(freshness).__name__}")
+    elif "model" not in freshness:
+        freshness["model"] = "hybrid"
+    else:
+        model = freshness["model"]
+        if not isinstance(model, str):
+            errors.append(f"'freshness.model' must be a string, got {type(model).__name__}")
+        elif model not in FRESHNESS_MODELS:
+            errors.append(
+                f"'freshness.model' must be one of {list(FRESHNESS_MODELS)}, got {model!r}"
+            )
     if errors:
         raise PolicyError("ARCH.md: invalid 'kit-policy': " + "; ".join(errors))
     return data
+
+
+def freshness_model(root: Path) -> str:
+    """The project's freshness model: ``hybrid`` (default), ``scope`` or ``head``.
+
+    One reader for every caller (``evidence_state``, ``spec-status`` and the
+    writers), so a project's declared policy can never be silently overridden
+    by the kit default (spec §3.1/§3.4).  An invalid policy raises
+    :class:`PolicyError` -- the caller surfaces it instead of guessing a model.
+    """
+    return read_kit_policy(root)["freshness"]["model"]
 
 
 # ---------------------------------------------------------------------------
@@ -1689,25 +1875,126 @@ def approval_conflicts(
 # ---------------------------------------------------------------------------
 
 
+def _head_stale_reasons(
+    evidence_head: object,
+    evidence_dirty: object,
+    head: str | None,
+) -> list[str]:
+    """The legacy v2 HEAD rule: ``ev.git_head == HEAD`` and ``tree_dirty`` false.
+
+    This is the exact, unchanged pre-hybrid verdict (``head`` model and the
+    ``scope`` model's legacy fallback); only the reason tokens are new.  The
+    comparison is byte-exact, as before -- no ancestry and no hash validation.
+    """
+    reasons: list[str] = []
+    if not isinstance(evidence_head, str):
+        reasons.append("missing-git-head")
+    elif head is None:
+        reasons.append("missing-head")
+    elif evidence_head != head:
+        reasons.append("head-mismatch")
+    if evidence_dirty is not False:
+        reasons.append("tree-dirty")
+    return reasons
+
+
+def _freshness_reasons(
+    model: str,
+    root: Path,
+    evidence_head: object,
+    evidence_dirty: object,
+    evidence_scope: object,
+    evidence_algo: object,
+    evidence_scope_dirty: object,
+    head: str | None,
+    cur_scope_digest: str | None,
+    cur_scope_dirty: bool | None,
+) -> list[str]:
+    """Failing conjuncts of the selected freshness model (spec §3.3/§3.4).
+
+    ``head``
+        the legacy rule, exactly :func:`_head_stale_reasons`.
+    ``scope``
+        when the evidence carries a ``scope_sha256`` and a current digest
+        exists, only the digest comparison matters (ancestry, ``tree_dirty``
+        and the algorithm marker are deliberately ignored -- live
+        ``optflow-seg`` compatibility); otherwise fall back to the HEAD rule.
+    ``hybrid``
+        the full formula; every missing field is a reason, and an unknown
+        ``model`` falls through to it (fail-closed).
+
+    Tokens are kebab-case and ordered like the formula:
+    ``tree-dirty``, ``scope-dirty-at-evidence``, ``missing-scope-digest-algo``,
+    ``scope-digest-algo-mismatch``, ``missing-git-head``, ``invalid-git-head``,
+    ``missing-head``, ``not-an-ancestor``, ``missing-scope-sha256``,
+    ``missing-scope-digest``, ``scope-changed``, ``scope-dirty`` (plus the HEAD
+    rule's ``missing-git-head``/``missing-head``/``head-mismatch``/``tree-dirty``).
+    An empty list means fresh.
+    """
+    if model == "head":
+        return _head_stale_reasons(evidence_head, evidence_dirty, head)
+    if model == "scope" and isinstance(evidence_scope, str) and cur_scope_digest is not None:
+        return [] if evidence_scope == cur_scope_digest else ["scope-changed"]
+    if model == "scope":
+        return _head_stale_reasons(evidence_head, evidence_dirty, head)
+    reasons: list[str] = []
+    if evidence_dirty is not False:
+        reasons.append("tree-dirty")
+    if evidence_scope_dirty is not False:
+        reasons.append("scope-dirty-at-evidence")
+    if not isinstance(evidence_algo, str):
+        reasons.append("missing-scope-digest-algo")
+    elif evidence_algo != scope_digest_algo:
+        reasons.append("scope-digest-algo-mismatch")
+    if not isinstance(evidence_head, str):
+        reasons.append("missing-git-head")
+    elif _full_hash(evidence_head) is None:
+        reasons.append("invalid-git-head")
+    elif head is None:
+        reasons.append("missing-head")
+    elif not is_ancestor(root, evidence_head, head):
+        reasons.append("not-an-ancestor")
+    if not isinstance(evidence_scope, str):
+        reasons.append("missing-scope-sha256")
+    elif cur_scope_digest is None:
+        reasons.append("missing-scope-digest")
+    elif evidence_scope != cur_scope_digest:
+        reasons.append("scope-changed")
+    if cur_scope_dirty is not False:
+        reasons.append("scope-dirty")
+    return reasons
+
+
 def _render_check(
     root: Path,
     check_id: str,
     cmd: str,
     digest: str | None,
     head: str | None,
+    *,
+    model: str = "hybrid",
+    cur_scope_digest: str | None = None,
+    cur_scope_dirty: bool | None = None,
 ) -> dict[str, object]:
-    """Evidence fields for one DoD check, including the GOV-4 staleness verdict.
+    """Evidence fields for one DoD check, including the staleness verdict.
 
-    The field set is the one ``bin/spec-status`` renders (and the one frozen by
-    spec §3.8): ``id``, ``cmd``, ``evidence``, ``hash_matches``, ``exit_code``,
-    ``passing``, ``present``, ``stale``, ``git_head``, ``tree_dirty``,
-    ``scope_sha256``.  ``present`` means the file exists and its
-    ``spec_sha256`` matches; ``stale`` means the evidence cannot prove the
-    current revision (missing/invalid ``git_head``, a different ``HEAD``, or
-    ``tree_dirty`` not false); ``passing`` is ``present and exit_code == 0 and
-    not stale``.  Unreadable/malformed JSON is "not present", never an
-    exception.  The id is validated through :func:`evidence_path`, so no path
-    outside ``verify/`` is ever touched.
+    The field set is the one ``bin/spec-status`` renders: ``id``, ``cmd``,
+    ``evidence``, ``hash_matches``, ``exit_code``, ``passing``, ``present``,
+    ``stale``, ``stale_reason``, ``git_head``, ``tree_dirty``, ``scope_sha256``,
+    ``scope_digest_algo``, ``scope_dirty``.  The evidence fields mirror the
+    record (``None`` when absent or of the wrong type); the freshness fields are
+    the *evidence's* attested values, while ``stale_reason`` is the computed
+    verdict under ``model``.
+
+    ``present`` means the file exists and its ``spec_sha256`` matches;
+    ``stale`` is ``bool(stale_reason)``; ``passing`` is ``present and
+    exit_code == 0 and not stale``.  Unreadable/malformed JSON is "not
+    present", never an exception.  The id is validated through
+    :func:`evidence_path`, so no path outside ``verify/`` is ever touched.
+
+    ``cur_scope_digest``/``cur_scope_dirty`` are computed **once** by
+    :func:`evidence_state` (never per check); ``None`` means "unavailable" and
+    is stale under ``hybrid``, never a fail-open.
     """
     rel = (VERIFY_REL / f"{check_id}.json").as_posix()
     result: dict[str, object] = {
@@ -1719,9 +2006,12 @@ def _render_check(
         "passing": False,
         "present": False,
         "stale": True,
+        "stale_reason": ["no-evidence"],
         "git_head": None,
         "tree_dirty": None,
         "scope_sha256": None,
+        "scope_digest_algo": None,
+        "scope_dirty": None,
     }
     path = evidence_path(root, check_id)
     if path is None or not path.is_file():
@@ -1730,8 +2020,10 @@ def _render_check(
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        result["stale_reason"] = ["unreadable-evidence"]
         return result
     if not isinstance(data, dict):
+        result["stale_reason"] = ["unreadable-evidence"]
         return result
     record_digest = data.get("spec_sha256")
     exit_code = data.get("exit_code")
@@ -1740,24 +2032,36 @@ def _render_check(
     evidence_head = data.get("git_head")
     evidence_dirty = data.get("tree_dirty")
     evidence_scope = data.get("scope_sha256")
+    evidence_algo = data.get("scope_digest_algo")
+    evidence_scope_dirty = data.get("scope_dirty")
     result["exit_code"] = exit_code
     result["git_head"] = evidence_head if isinstance(evidence_head, str) else None
     result["tree_dirty"] = evidence_dirty if isinstance(evidence_dirty, bool) else None
     result["scope_sha256"] = evidence_scope if isinstance(evidence_scope, str) else None
+    result["scope_digest_algo"] = evidence_algo if isinstance(evidence_algo, str) else None
+    result["scope_dirty"] = (
+        evidence_scope_dirty if isinstance(evidence_scope_dirty, bool) else None
+    )
     hash_matches = (
         isinstance(record_digest, str) and digest is not None and record_digest == digest
     )
-    # Missing field / different revision / dirty tree -> stale (the goal, not a bug).
-    stale = (
-        not isinstance(evidence_head, str)
-        or head is None
-        or evidence_head != head
-        or evidence_dirty is not False
+    reasons = _freshness_reasons(
+        model,
+        root,
+        evidence_head,
+        evidence_dirty,
+        evidence_scope,
+        evidence_algo,
+        evidence_scope_dirty,
+        head,
+        cur_scope_digest,
+        cur_scope_dirty,
     )
     result["hash_matches"] = hash_matches
     result["present"] = hash_matches
-    result["stale"] = stale
-    result["passing"] = hash_matches and exit_code == 0 and not stale
+    result["stale_reason"] = reasons
+    result["stale"] = bool(reasons)
+    result["passing"] = hash_matches and exit_code == 0 and not reasons
     return result
 
 
@@ -1783,6 +2087,10 @@ def evidence_state(
         ``VERIFY`` (some evidence present but not every check passing),
         ``DONE`` (every check passing), or ``INVALID`` (the ``dod`` block is
         malformed, an id is unsafe or an id is duplicated).
+    ``freshness``
+        the project's ``freshness.model`` (``hybrid`` by default; §3.1).  An
+        invalid policy raises :class:`PolicyError` -- the renderer never
+        silently falls back to a default model.
     ``checks``
         the rendered evidence rows (empty for non-contracts and for
         ``INVALID``: a broken block never produces a readable path).
@@ -1795,21 +2103,31 @@ def evidence_state(
         "INVALID"``; a *missing* ``dod`` fence is not an error here (a draft
         without checks is legal and simply cannot reach ``DONE``), while a
         present-but-broken block is: callers must treat ``INVALID`` as a hard
-        failure rather than as ``APPROVED`` (spec §3.8).
+        failure rather than as ``APPROVED``.
 
-    The ``DONE``/staleness formula is unchanged (spec §3.11):
+    The freshness verdict per check is the selected model of §3.4 (falling
+    back to the legacy HEAD rule exactly where documented):
 
     $$
-    \\text{DONE} \\iff \\forall c:\\ c.exit\\_code = 0
-    \\land c.spec\\_sha256 = \\operatorname{sha256}(spec)
-    \\land c.git\\_head = HEAD \\land c.tree\\_dirty = \\text{false}
+    \\text{fresh}_{hybrid} = [ev.tree\\_dirty=\\text{false}]
+      \\land [ev.scope\\_dirty=\\text{false}]
+      \\land [ev.scope\\_digest\\_algo=\\texttt{"v2"}]
+      \\land \\text{ancestry}(ev.git\\_head, HEAD)
+      \\land [ev.scope\\_sha256 = \\operatorname{scopeDigest}_2(S)]
+      \\land \\lnot \\operatorname{scopeDirty}(S)
     $$
 
-    ``INACTIVE`` is the caller-facing answer for non-contracts: they have no
-    lifecycle.  ``spec-status`` maps it to JSON ``state: null`` for
-    non-contract roles and archived files, as its contract requires.
+    The current scope $S$ is the spec's own ``scope`` fence (``None`` = all
+    tracked files except the governance zones); its digest and dirty flag are
+    computed at most once per call, never per check.  ``DONE`` requires every
+    check ``passing``, i.e. present, exit 0 and fresh; a stale check is
+    ``VERIFY``, never ``DONE``.  ``INACTIVE`` is the caller-facing answer for
+    non-contracts: they have no lifecycle.  ``spec-status`` maps it to JSON
+    ``state: null`` for non-contract roles and archived files, as its contract
+    requires.
     """
     root = Path(root).resolve()
+    model = freshness_model(root)
     raw_spec = Path(spec)
     try:
         resolved = raw_spec.resolve()
@@ -1821,6 +2139,7 @@ def evidence_state(
         "active": False,
         "archived": False,
         "approval_record": None,
+        "freshness": model,
         "checks": [],
         "dod_present": False,
         "errors": (),
@@ -1846,10 +2165,28 @@ def evidence_state(
         result["state"] = "INVALID"
         result["errors"] = parsed.errors
         return result
-    checks = [
-        _render_check(root, check_id, cmd, digest, head)
-        for check_id, cmd in parsed.checks
-    ]
+    checks: list[dict[str, object]] = []
+    if parsed.checks:
+        declared_scope = parse_scope(text)
+        cur_scope_digest: str | None = None
+        cur_scope_dirty: bool | None = None
+        if model != "head":
+            cur_scope_digest = scope_digest(root, declared_scope)
+            if model == "hybrid":
+                cur_scope_dirty = scope_dirty(root, declared_scope)
+        checks = [
+            _render_check(
+                root,
+                check_id,
+                cmd,
+                digest,
+                head,
+                model=model,
+                cur_scope_digest=cur_scope_digest,
+                cur_scope_dirty=cur_scope_dirty,
+            )
+            for check_id, cmd in parsed.checks
+        ]
     result["checks"] = checks
     if record_file is None:
         result["state"] = "SPEC_DESIGN"
@@ -1887,9 +2224,12 @@ def contract_state(root: Path, spec: Path, approvals_dir: Path | None = None) ->
     ``INVALID`` is the explicit answer for a contract whose ``dod`` block cannot
     be trusted (spec §3.8); it is never ``APPROVED`` and never ``DONE``, so a
     caller that only skips ``DONE`` (``spec-approve --all``) still sees the
-    problem, and ``spec-status`` must report it as a hard error.  DONE requires
-    the attested evidence (exit 0, matching digest, ``git_head == HEAD``,
-    ``tree_dirty`` false), not a clean tree at read time.
+    problem, and ``spec-status`` must report it as a hard error.  ``DONE``
+    requires the attested evidence (exit 0, matching digest, and the freshness
+    model of ``ARCH.md``: ``hybrid`` ancestry + unchanged scope by default,
+    ``scope``/``head`` as the project declares), never a clean tree at read
+    time alone.  An invalid project policy raises :class:`PolicyError` instead
+    of guessing a model.
     """
     root = Path(root).resolve()
     spec = Path(spec)
@@ -2021,6 +2361,7 @@ __all__ = [
     "DOD_ID_MAX_LEN",
     "DOD_ID_RE",
     "DOD_MISSING_ERROR",
+    "FRESHNESS_MODELS",
     "HOME",
     "INDEX_TOKENS",
     "POLICY_FENCE",
@@ -2053,10 +2394,12 @@ __all__ = [
     "fence_occurrences",
     "find_root",
     "find_valid_approval",
+    "freshness_model",
     "git_head",
     "glob_match",
     "glob_regex",
     "is_active_spec",
+    "is_ancestor",
     "is_archived_spec",
     "is_heavy_command",
     "norm_spec_path",
@@ -2070,6 +2413,8 @@ __all__ = [
     "root_hash",
     "scope_allows",
     "scope_digest",
+    "scope_digest_algo",
+    "scope_dirty",
     "scope_report",
     "sha256_hex",
     "slugify",

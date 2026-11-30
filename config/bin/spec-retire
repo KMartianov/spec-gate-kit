@@ -16,12 +16,20 @@ mattering, because readers ignore the archive by location (GOV-3).
 The tool is a soft guardrail, not an authenticator (ADR-0001): it cannot tell
 an agent from a human.  The doctrine is encoded in the refusals --
 
-* the contract must be derived ``DONE`` (all DoD checks have attested evidence);
+* the contract must be derived ``DONE`` (all DoD checks have attested evidence,
+  fresh under the project's ``ARCH.md`` ``freshness.model``: ``hybrid`` by
+  default, or the project's ``scope``/``head``);
+* an invalid project policy has no model to apply and is refused cleanly
+  (``PolicyError`` -> exit 2, nothing written), never a guessed ``DONE``;
 * an ``INVALID`` contract (malformed/unsafe/duplicate ``dod``) is never retired,
   ``--force`` included: an untrustworthy block is a structural error, not
   unfinished work (spec §3.8);
 * ``Retention: task`` (header, else ``ARCH.md`` ``kit-policy``, else ``task``);
 * a linked worktree (``.git`` is a file) needs the explicit ``--in-lane``.
+
+Under the default ``hybrid`` model a contract stays ``DONE`` after its
+``verify/**`` evidence (or an unrelated commit) is committed: ancestry plus an
+unchanged scope digest is enough, so ``--done`` works on a committed proof.
 
 ``--done`` is the agent-facing acknowledgement: it changes nothing, it only
 documents that the caller saw the DONE state -- a non-DONE contract is still
@@ -36,8 +44,9 @@ active mandate, so its ``deny`` guardrails stop being enforced by the gate.
 Exit codes (spec §3.4):
     0  success, including ``--dry-run``
     1  input/IO error (unknown target, unreadable spec, failed move)
-    2  refused: not a contract, INVALID, not DONE, ``standing``, linked
-       worktree, archive collision, ``--done --force`` -- nothing written
+    2  refused: not a contract, invalid project policy, INVALID, not DONE,
+       ``standing``, linked worktree, archive collision, ``--done --force`` --
+       nothing written
 """
 
 from __future__ import annotations
@@ -71,6 +80,8 @@ Target:
 
 Refusals (exit 2, nothing written):
   * not an active contract (index, undeclared, archive/**, outside .slim/spec);
+  * the project policy (ARCH.md kit-policy) is invalid: the freshness model is
+    unknown, so DONE cannot be proven (fail-closed);
   * the derived state is INVALID (a broken 'dod' block; --force cannot override);
   * the derived state is not DONE (``--done`` does not bypass this);
   * effective retention is ``standing`` (header, else ARCH.md kit-policy);
@@ -80,11 +91,13 @@ Refusals (exit 2, nothing written):
 
 Flags:
   --done            explicit agent acknowledgement; the state must still be DONE
+                    (freshness follows ARCH.md freshness.model: under the
+                    default hybrid, committing verify/** does not stale it)
   --force           human-only override: allows non-DONE and ``standing``
                     (mutually exclusive with --done)
   --in-lane         allow retiring inside a linked worktree (``.git`` is a file)
   --dry-run         print state/retention/from/to/deny and write nothing
-  --json            print one object {slug,state,retention,from,to,moved,deny}
+  --json            print one object {slug,state,freshness,retention,from,to,moved,deny}
   --approvals-dir PATH
                     approvals store used to derive the state (env fallback:
                     OPENCODE_APPROVALS_DIR); default ~/.local/share/opencode/approvals
@@ -146,10 +159,14 @@ def derived_state(
     digest: str | None,
     head: str | None,
     approvals_dir: Path,
-) -> tuple[str, list[str]]:
-    """``(state, errors)`` from the one renderer (``spec_scope.evidence_state``)."""
-    state = spec_scope.evidence_state(root, spec, text, digest, head, approvals_dir)
-    return str(state["state"]), [str(error) for error in state["errors"]]
+) -> dict[str, object]:
+    """The one renderer's full verdict (``spec_scope.evidence_state``).
+
+    The dict carries ``state``, ``errors`` and the project's ``freshness``
+    model, so the CLI reports under which rule ``DONE`` was decided.  An
+    invalid ``ARCH.md`` policy raises ``PolicyError`` (fail-closed).
+    """
+    return spec_scope.evidence_state(root, spec, text, digest, head, approvals_dir)
 
 
 def retire_deny(root: Path, spec: Path, text: str, approvals_dir: Path) -> list[str]:
@@ -178,8 +195,8 @@ def refusal_for(
     head: str | None,
     opts: dict,
     approvals_dir: Path,
-) -> tuple[str | None, str, str]:
-    """``(refusal, state, retention)`` for one candidate; refusal None = allowed."""
+) -> tuple[str | None, str, str, str | None]:
+    """``(refusal, state, retention, freshness)``; refusal None = allowed."""
     kind = spec_scope.classify(text)
     if kind == "index":
         return (
@@ -187,6 +204,7 @@ def refusal_for(
             "an index has no lifecycle to retire (GOV-7)",
             "",
             "",
+            None,
         )
     if kind == "undeclared":
         return (
@@ -194,6 +212,7 @@ def refusal_for(
             "fail-closed (GOV-7)",
             "",
             "",
+            None,
         )
     if not spec_scope.is_active_spec(root, spec):
         return (
@@ -201,25 +220,43 @@ def refusal_for(
             f"{spec_scope.spec_dir(root)}); nothing to retire (GOV-3/GOV-6)",
             "",
             "",
+            None,
         )
 
-    state, errors = derived_state(root, spec, text, digest, head, approvals_dir)
-    if state == "INVALID":
+    try:
+        state = derived_state(root, spec, text, digest, head, approvals_dir)
+    except spec_scope.PolicyError as exc:
+        # No freshness model -> no provable DONE.  Refuse rather than guess
+        # (spec §3.1); the message is the policy reader's own, never a traceback.
+        return (
+            f"{spec.name}: the project policy is invalid ({exc}); the freshness "
+            "model is unknown, so DONE cannot be proven and --force does not "
+            "override a broken policy -- fix ARCH.md first (nothing written)",
+            "",
+            "",
+            None,
+        )
+    state_name = str(state["state"])
+    freshness = str(state["freshness"])
+    errors = [str(error) for error in state["errors"]]
+    if state_name == "INVALID":
         detail = "; ".join(errors) or "unreadable 'dod' block"
         return (
             f"{spec.name}: derived state INVALID ({detail}); a contract whose 'dod' "
             "block cannot be trusted is never retired, and --force does not "
             "override INVALID -- fix the spec first (spec §3.8)",
-            state,
+            state_name,
             "",
+            freshness,
         )
-    if state != "DONE" and not opts["force"]:
+    if state_name != "DONE" and not opts["force"]:
         suffix = " (--done does not bypass DONE)" if opts["done"] else ""
         return (
-            f"{spec.name} is {state}, not DONE; retire requires a finished contract"
-            f"{suffix}. --force is a human-only override",
-            state,
+            f"{spec.name} is {state_name}, not DONE; retire requires a finished "
+            f"contract{suffix}. --force is a human-only override",
+            state_name,
             "",
+            freshness,
         )
 
     problem = spec_scope.retention_problem(text)
@@ -228,30 +265,34 @@ def refusal_for(
     try:
         spec_scope.read_kit_policy(root)
     except spec_scope.PolicyError as exc:
+        # A policy edited between the state read and this probe: stay fail-safe.
         warn(f"{exc}; the policy default is unusable, 'standing' is the safe fallback")
     retention = spec_scope.retention_for(root, text, on_policy_error="standing")
     if retention == "standing" and not opts["force"]:
         return (
             f"{spec.name}: Retention: standing; retiring a standing contract is a "
             "human decision (--force is human-only)",
-            state,
+            state_name,
             retention,
+            freshness,
         )
 
     if (root / ".git").is_file() and not opts["in_lane"]:
         return (
             f"{root} is a linked worktree (.git is a file); pass --in-lane to "
             "retire a contract in a lane",
-            state,
+            state_name,
             retention,
+            freshness,
         )
 
-    return None, state, retention
+    return None, state_name, retention, freshness
 
 
 def payload(
     slug: str,
     state: str,
+    freshness: str | None,
     retention: str,
     source: Path,
     target: Path,
@@ -261,6 +302,7 @@ def payload(
     return {
         "slug": slug,
         "state": state,
+        "freshness": freshness,
         "retention": retention,
         "from": str(source),
         "to": str(target),
@@ -273,7 +315,8 @@ def render_human(record: dict, *, dry_run: bool) -> None:
     verb = "would retire" if dry_run else "retired"
     print(
         f"{verb} {record['slug']}  "
-        f"(state={record['state']}, retention={record['retention']})"
+        f"(state={record['state']}, freshness={record['freshness'] or '—'}, "
+        f"retention={record['retention']})"
     )
     print(f"  from: {record['from']}")
     print(f"  to  : {record['to']}")
@@ -297,7 +340,7 @@ def retire(
     opts: dict,
     approvals_dir: Path,
 ) -> int:
-    refusal, state, retention = refusal_for(
+    refusal, state, retention, freshness = refusal_for(
         root, spec, text, digest, head, opts, approvals_dir
     )
     if refusal is not None:
@@ -314,7 +357,7 @@ def retire(
     deny = retire_deny(root, spec, text, approvals_dir)
 
     if opts["dry_run"]:
-        record = payload(slug, state, retention, spec, target, False, deny)
+        record = payload(slug, state, freshness, retention, spec, target, False, deny)
         if opts["json"]:
             print(json.dumps(record, ensure_ascii=False, indent=2))
         else:
@@ -327,7 +370,7 @@ def retire(
     except OSError as exc:
         die(f"cannot move {spec} -> {target}: {exc}", 1)
 
-    record = payload(slug, state, retention, spec, target, True, deny)
+    record = payload(slug, state, freshness, retention, spec, target, True, deny)
     if opts["json"]:
         print(json.dumps(record, ensure_ascii=False, indent=2))
     else:

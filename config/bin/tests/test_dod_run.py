@@ -52,6 +52,8 @@ EVIDENCE_KEYS = {
     "git_head",
     "tree_dirty",
     "scope_sha256",
+    "scope_digest_algo",
+    "scope_dirty",
 }
 
 
@@ -399,7 +401,64 @@ def test_atomic_write_and_readback(project: Path) -> None:
     assert record["spec"] == ".slim/spec/alpha.md"  # root-relative since §3.1 (portable evidence)
     assert len(record["spec_sha256"]) == 64
     assert record["git_head"] is not None
+    # Evidence v3: the algorithm marker and the mandate-specific dirty flag.
+    assert record["scope_digest_algo"] == "v2"
+    assert record["scope_dirty"] is False
+    assert record["tree_dirty"] is False
+    scope = spec_scope.parse_scope(
+        (project / ".slim" / "spec" / "alpha.md").read_text(encoding="utf-8")
+    )
+    assert record["scope_sha256"] == spec_scope.scope_digest(project, scope)
     assert temp_leftovers(project / "verify") == []
+
+
+def test_clean_v3_evidence_reaches_done(project: Path) -> None:
+    """A clean run writes the five v3 attestation fields and the state is DONE."""
+    result = run_dod(project, "--spec", "alpha")
+    assert result.returncode == 0, result.stderr
+
+    spec = project / ".slim" / "spec" / "alpha.md"
+    assert spec_scope.contract_state(project, spec, store_dir(project)) == "DONE"
+
+
+def test_dirty_scope_is_attested_not_refused(project: Path) -> None:
+    """A dirty scope never blocks the run: the flag is recorded truthfully and
+    the contract becomes VERIFY (hybrid), not DONE -- and never a refusal."""
+    (project / "src").mkdir()
+    (project / "src" / "untracked.py").write_text("# new\n", encoding="utf-8")
+
+    result = run_dod(project, "--spec", "alpha")
+
+    assert result.returncode == 0, result.stderr  # the check itself passed
+    record = json.loads(evidence_file(project).read_text(encoding="utf-8"))
+    assert set(record) == EVIDENCE_KEYS
+    assert record["scope_digest_algo"] == "v2"
+    assert record["scope_dirty"] is True  # untracked non-ignored file in src/**
+    assert record["tree_dirty"] is True  # and it is outside the governance zones
+    # The digests still describe the tracked content (an untracked file is not
+    # part of ``scope_sha256``); the dirty flag is what protects the verdict.
+    scope = spec_scope.parse_scope(
+        (project / ".slim" / "spec" / "alpha.md").read_text(encoding="utf-8")
+    )
+    assert record["scope_sha256"] == spec_scope.scope_digest(project, scope)
+
+    spec = project / ".slim" / "spec" / "alpha.md"
+    assert spec_scope.contract_state(project, spec, store_dir(project)) == "VERIFY"
+
+
+def test_dirty_outside_scope_keeps_scope_dirty_false(project: Path) -> None:
+    """The scope view is mandate-specific: a dirty file outside ``src/**`` makes
+    the tree dirty but leaves ``scope_dirty`` false."""
+    (project / "lib").mkdir()
+    (project / "lib" / "untracked.py").write_text("# new\n", encoding="utf-8")
+
+    result = run_dod(project, "--spec", "alpha")
+
+    assert result.returncode == 0, result.stderr
+    record = json.loads(evidence_file(project).read_text(encoding="utf-8"))
+    assert record["tree_dirty"] is True
+    assert record["scope_dirty"] is False
+    assert record["scope_digest_algo"] == "v2"
 
 
 def test_same_spec_rerun_overwrites_cleanly(project: Path) -> None:
@@ -409,7 +468,8 @@ def test_same_spec_rerun_overwrites_cleanly(project: Path) -> None:
 
     # Same spec path but a stale digest (the spec was edited): the record is
     # still our own evidence, so a re-run overwrites it -- the sentinel key
-    # must disappear and no temp file may survive.
+    # must disappear, the record is a fresh v3 one, and no temp file may
+    # survive.
     spec_path = str((project / ".slim" / "spec" / "alpha.md").resolve())
     out.write_text(
         json.dumps({"spec": spec_path, "spec_sha256": "0" * 64, "sentinel": True}) + "\n",
@@ -421,6 +481,8 @@ def test_same_spec_rerun_overwrites_cleanly(project: Path) -> None:
     record = json.loads(out.read_text(encoding="utf-8"))
     assert set(record) == EVIDENCE_KEYS
     assert "sentinel" not in record
+    assert record["scope_digest_algo"] == "v2"
+    assert record["scope_dirty"] is False
     assert temp_leftovers(project / "verify") == []
 
 
@@ -464,7 +526,15 @@ def test_json_payload_keeps_shape(project: Path) -> None:
             "passing": True,
         }
     ]
-    assert set(payload["worktree"]) == {"git_head", "tree_dirty", "scope_sha256"}
+    assert set(payload["worktree"]) == {
+        "git_head",
+        "tree_dirty",
+        "scope_sha256",
+        "scope_digest_algo",
+        "scope_dirty",
+    }
+    assert payload["worktree"]["scope_digest_algo"] == "v2"
+    assert payload["worktree"]["scope_dirty"] is False
 
 
 # ---------------------------------------------------------------------------

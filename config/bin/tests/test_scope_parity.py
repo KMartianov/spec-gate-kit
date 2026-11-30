@@ -257,15 +257,28 @@ def write_evidence(
     digest: str,
     head: str | None = None,
     tree_dirty: bool = False,
+    scope_sha256: str | None = None,
+    scope_digest_algo: str | None = spec_scope.scope_digest_algo,
+    scope_dirty: bool = False,
     exit_code: int = 0,
 ) -> Path:
-    """Hand-crafted evidence (the fields ``contract_state`` actually reads)."""
+    """Hand-crafted evidence v3 (the fields ``evidence_state`` actually reads).
+
+    The fixture contracts declare an empty ``allow`` mandate, so their current
+    digest is the SHA-256 over no files; ``scope_sha256`` defaults to exactly
+    that, i.e. evidence that is fresh under the default ``hybrid`` model.
+    """
+    if scope_sha256 is None:
+        scope_sha256 = spec_scope.scope_digest(root, spec_scope.Scope((), ()))
     record: dict = {
         "check": check_id,
         "cmd": "true",
         "exit_code": exit_code,
         "spec_sha256": digest,
         "tree_dirty": tree_dirty,
+        "scope_sha256": scope_sha256,
+        "scope_digest_algo": scope_digest_algo,
+        "scope_dirty": scope_dirty,
     }
     if spec_ref is not None:
         record["spec"] = spec_ref
@@ -294,7 +307,10 @@ ARCH_POLICY = """# ARCH.md
 
 
 def test_policy_absent_returns_documented_default(tmp_path: Path) -> None:
-    assert spec_scope.read_kit_policy(tmp_path) == {"retention": {"default": "task"}}
+    assert spec_scope.read_kit_policy(tmp_path) == {
+        "retention": {"default": "task"},
+        "freshness": {"model": "hybrid"},
+    }
 
 
 def test_policy_parses_fence_and_preserves_unknown_keys(tmp_path: Path) -> None:
@@ -318,7 +334,10 @@ def test_policy_without_retention_gets_the_default(tmp_path: Path) -> None:
 def test_policy_other_fences_are_not_the_policy(tmp_path: Path) -> None:
     (tmp_path / "ARCH.md").write_text("```other\n{broken json\n```\n", encoding="utf-8")
 
-    assert spec_scope.read_kit_policy(tmp_path) == {"retention": {"default": "task"}}
+    assert spec_scope.read_kit_policy(tmp_path) == {
+        "retention": {"default": "task"},
+        "freshness": {"model": "hybrid"},
+    }
 
 
 def test_policy_invalid_json_raises(tmp_path: Path) -> None:
@@ -666,9 +685,12 @@ CHECK_FIELDS = {
     "passing",
     "present",
     "stale",
+    "stale_reason",
     "git_head",
     "tree_dirty",
     "scope_sha256",
+    "scope_digest_algo",
+    "scope_dirty",
 }
 
 
@@ -1196,6 +1218,7 @@ def test_evidence_state_parity_with_contract_state(tmp_path: Path) -> None:
 
     write_evidence(root, "a2", spec_ref=spec_ref, digest=digest, head=head)
     done = parity(spec, "DONE")
+    empty_scope_digest = spec_scope.scope_digest(root, spec_scope.Scope((), ()))
     check = done["checks"][0]
     assert check == {
         "id": "a1",
@@ -1206,9 +1229,12 @@ def test_evidence_state_parity_with_contract_state(tmp_path: Path) -> None:
         "passing": True,
         "present": True,
         "stale": False,
+        "stale_reason": [],
         "git_head": head,
         "tree_dirty": False,
-        "scope_sha256": None,
+        "scope_sha256": empty_scope_digest,
+        "scope_digest_algo": "v2",
+        "scope_dirty": False,
     }
 
     write_evidence(root, "a2", spec_ref=spec_ref, digest=digest, head="0" * 40)

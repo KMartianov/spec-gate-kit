@@ -36,19 +36,26 @@ By default the wave is a DRY RUN: only the plan is printed and nothing is
 written.  With ``--execute`` the groups run **sequentially** ($H = 1$: never
 two heavy runs at once on the laptop) and for each group ``wave-run`` invokes
 ``dod-run --spec <owner> --only <representative-id> --timeout <T>`` -- execution,
-the destructive-command refusal and the evidence-v2 attestation stay entirely
+the destructive-command refusal and the evidence-v3 attestation stay entirely
 with ``dod-run``; ``wave-run`` has no run logic of its own.  The representative
 gets the ordinary evidence ``dod-run`` writes; every other member of the group
 gets ``verify/<member-id>.json`` with the run's common fields copied
 (``exit_code``, ``started_at``, ``finished_at``, ``duration_s``, ``tail``,
 ``git_head``, ``tree_dirty``) and its own identity fields substituted
-(``check``, ``cmd``, ``spec``, ``spec_sha256``, ``scope_sha256``), plus the
-provenance keys ``via: "wave-run"``, ``wave_id``, ``canon``, ``executed_cmd``,
-``executed_spec`` and ``representative_id``.  Members are honest: their command
-was not run verbatim, it is canonically equivalent to the executed one, and the
-provenance fields say so.  ``spec`` and ``executed_spec`` are root-relative
-POSIX paths (``.slim/spec/<name>.md``), like ``dod-run``'s evidence, so a
-copied or cloned tree keeps reading its own records.
+(``check``, ``cmd``, ``spec``, ``spec_sha256``, ``scope_sha256``,
+``scope_digest_algo``, ``scope_dirty``), plus the provenance keys ``via:
+"wave-run"``, ``wave_id``, ``canon``, ``executed_cmd``, ``executed_spec`` and
+``representative_id``.  The member attestation is member-specific and truthful:
+``scope_sha256`` is the digest v2 of the member's own ``scope``, and both
+``scope_digest_algo`` (``"v2"``) and ``scope_dirty`` are captured once at plan
+time, **before** any group runs, exactly like ``dod-run``'s single snapshot --
+so later wave artifacts can neither launder nor dirty the flag.  A dirty member
+scope is recorded, never refused; under the ``hybrid`` policy it simply makes
+that contract ``VERIFY``.  Members are honest: their command was not run
+verbatim, it is canonically equivalent to the executed one, and the provenance
+fields say so.  ``spec`` and ``executed_spec`` are root-relative POSIX paths
+(``.slim/spec/<name>.md``), like ``dod-run``'s evidence, so a copied or cloned
+tree keeps reading its own records.
 
 ``dod-run`` is the sibling shipped next to this script (the installed layout,
 where ``~/.config/opencode/bin`` is deliberately not on ``PATH``); a ``$PATH``
@@ -91,7 +98,9 @@ run whose representative is min(slug, id). By default nothing is executed and
 nothing is written (--dry-run); --execute runs the groups sequentially through
 `dod-run --spec <owner> --only <representative-id> --timeout <T>` and copies the
 run's evidence to every other group member with `via`/`wave_id`/`canon`/
-`executed_cmd` provenance.
+`executed_cmd` provenance. Member evidence is v3: `scope_digest_algo` "v2" and
+the member's own `scope_dirty`, sampled once at plan time (a dirty scope is
+recorded, never refused).
 
 The approval store is the fixed host-local ~/.local/share/opencode/approvals
 (no flag, no OPENCODE_APPROVALS_DIR: an overridable store would bypass the
@@ -212,14 +221,32 @@ def load_checks(root: Path, spec: Path) -> list[dict]:
     return checks
 
 
-def build_member(root: Path, spec: Path, check: dict) -> dict:
-    """Everything the plan and the evidence writer need about one check."""
+def build_member(
+    root: Path,
+    spec: Path,
+    check: dict,
+    *,
+    scope_dirty: bool | None = None,
+) -> dict:
+    """Everything the plan and the evidence writer need about one check.
+
+    The two v3 attestation fields are member-specific: ``scope_sha256`` is the
+    digest v2 over the member's own ``scope`` fence and ``scope_digest_algo`` is
+    its marker (:data:`spec_scope.scope_digest_algo`, ``"v2"``).  ``scope_dirty``
+    is the member's truthful dirty view; :func:`build_plan` samples it **once
+    per contract, before any group runs** and passes it in, so every check of
+    one contract shares that single ``git status`` snapshot and the wave's own
+    artifacts cannot launder it.  When omitted (a standalone caller) the value
+    is computed here from the same scope.
+    """
     try:
         payload = spec.read_bytes()
     except OSError as exc:
         die(f"cannot read spec {spec}: {exc}")
     text = payload.decode("utf-8", "replace")
     scope = spec_scope.parse_scope(text)
+    if scope_dirty is None:
+        scope_dirty = spec_scope.scope_dirty(root, scope)
     return {
         "spec": spec,
         "rel": spec_rel(root, spec),
@@ -228,6 +255,8 @@ def build_member(root: Path, spec: Path, check: dict) -> dict:
         "cmd": check["cmd"],
         "spec_sha256": hashlib.sha256(payload).hexdigest(),
         "scope_sha256": spec_scope.scope_digest(root, scope),
+        "scope_digest_algo": spec_scope.scope_digest_algo,
+        "scope_dirty": scope_dirty,
     }
 
 
@@ -301,8 +330,17 @@ def build_plan(
 
     members: list[tuple[dict, Path]] = []
     for spec in approved:
+        # Evidence v3 ``scope_dirty``: one sample per contract, taken while the
+        # plan is built and therefore before any group runs -- the same
+        # "attestation captured once before the run" rule dod-run applies, so
+        # a wave's own build artifacts cannot launder the member's flag.
+        text = spec_scope.read_text(spec)
+        declared_scope = None if text is None else spec_scope.parse_scope(text)
+        member_scope_dirty = spec_scope.scope_dirty(root, declared_scope)
         for check in load_checks(root, spec):
-            members.append((build_member(root, spec, check), spec))
+            members.append(
+                (build_member(root, spec, check, scope_dirty=member_scope_dirty), spec)
+            )
 
     if only_ids:
         known = {member["id"] for member, _spec in members}
@@ -537,6 +575,11 @@ def execute_group(root: Path, group: dict, dod_run: str, timeout: int, wave_id: 
             "git_head": evidence.get("git_head"),
             "tree_dirty": evidence.get("tree_dirty"),
             "scope_sha256": member["scope_sha256"],
+            # Evidence v3: the member's own algorithm marker and its truthful
+            # scope-dirty attestation, captured at plan time.  Never inherited
+            # from the representative, whose scope may be a different one.
+            "scope_digest_algo": member["scope_digest_algo"],
+            "scope_dirty": member["scope_dirty"],
             # Provenance: the verbatim command was not this member's.
             "via": "wave-run",
             "wave_id": wave_id,

@@ -5,6 +5,63 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/);
 версионирование — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.5.0] — 2026-11-30
+
+Freshness-релиз: под default `hybrid` `DONE` больше не привязан к literal
+`HEAD`, поэтому коммит `verify/**` и посторонние коммиты не старят
+доказательство. Проект может объявить `scope` (live `optflow-seg`) или `head`
+(legacy); проектное значение важнее kit default.
+
+### Added
+- **Политика свежести:** `ARCH.md` `kit-policy` `freshness.model` =
+  `hybrid` (default), `scope`, `head`; отсутствие `freshness`/`model` —
+  `hybrid`; неизвестное значение/тип — `PolicyError` (clean error в
+  `spec-status`/`spec-retire`/`spec-approve --all`, warning в
+  `spec-preflight`), не тихий default. Проектное значение важнее kit default.
+- **Hybrid ancestry:** evidence снято на `X`; `X` — предок `HEAD`;
+  `tree_dirty=false` и `scope_dirty=false` на момент evidence;
+  `scope_digest_algo="v2"`; текущий `scope_sha256` равен записанному; текущий
+  scope чист. Формула — в README/AGENTS/spec §3.3.
+- **Evidence v3:** добавлены `scope_digest_algo: "v2"` и `scope_dirty`; v2
+  остаётся читаемым (под `hybrid` без algo — stale; под `scope` — digest, если
+  есть, иначе HEAD; под `head` — legacy).
+- **Scope digest/dirty v2:** `scope_digest` исключает governance-зоны
+  `.slim/spec/**`, `.slim/drafts/**`, `verify/**` (даже при `scope=None` или
+  `allow: ["**"]`); `scope_dirty` читает tracked+untracked non-ignored изменения
+  в scope, проверяет оба пути rename/delete, игнорирует ignored/governance и
+  возвращает `true` без git (fail-closed).
+- **`spec-status`:** печатает `freshness.model` и по каждому чеку
+  `scope_digest_algo`, attested `scope_dirty` и `stale_reason`; invalid policy —
+  clean error (exit 1).
+- **`optflow-seg` precedence:** kit не изменяет и не устанавливается в
+  `optflow-seg`; его `documentation/agents/workflow.md`/`scope_sha256`
+  остаются авторитетными. Если kit когда-либо поставят туда, проект обязан
+  объявить `freshness.model: scope`; `hybrid` не перебивает проект.
+
+### Changed
+- `DONE` вычисляется по выбранной модели. Под `hybrid` коммит `verify/**` и
+  коммиты вне scope больше не старят DONE; старят изменение tracked-файла в
+  scope, untracked non-ignored файл в scope, грязный scope сейчас,
+  `tree_dirty`/`scope_dirty` на момент evidence, rebase/force-push/squash,
+  отсутствие/чужой `scope_digest_algo`, отсутствие git.
+- `spec-retire --done` работает после коммита evidence под `hybrid`;
+  `spec-approve --all` пропускает такой DONE (по policy, не по literal HEAD).
+- `dod-run`/`wave-run` пишут evidence v3; member evidence `wave-run` несёт
+  **свой** `scope_digest_algo`/`scope_dirty`, снятый на plan-time.
+- `VERSION`/README/AGENTS/orchestrator/CHANGELOG — `0.5.0`; `config/templates/ARCH.md`
+  документирует `freshness.model`.
+
+### Deferred
+- **Worktree lanes, repo-scoped approvals, namespaced evidence**
+  (`verify/<slug>/<id>.json`) — отдельные контракты.
+- **Manifest fixes** (selection, verify kind, source completeness) —
+  `managed-supply-fix-p0`.
+- **Human-owned ADR в `docs/**`** не создавался; решение зафиксировано в
+  `.slim/spec/notes/freshness-hybrid-decision-2026-11-30.md`. `docs-fresh`
+  отложен.
+- `scope` — project-policy override с известным риском research M4/H2, **не**
+  заявление о safety-equivalence глобальному cert.
+
 ## [0.4.1] — 2026-11-29
 
 Fix-release целостности гейта: approval больше не «переодобряется» молча,

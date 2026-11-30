@@ -129,9 +129,11 @@ and is **always refused** for `docs/**`.
   an agent may run `spec-retire <slug> --done` on a `DONE` contract with
   `Retention: task`; `--force` and `Retention: standing` are human-only.
   `--done` and `--force` are mutually exclusive (the CLI refuses both), and an
-  `INVALID` contract is never retired, `--force` included. On success (and on
-  `--dry-run`) the CLI prints the `deny` set that stops applying: the archived
-  contract is no longer an active mandate.
+  `INVALID` contract is never retired, `--force` included. Under default
+  `hybrid` a contract stays `DONE` after its `verify/**` commit, so `--done`
+  works on committed proof; `scope`/`head` follow their own policy. On success
+  (and on `--dry-run`) the CLI prints the `deny` set that stops applying: the
+  archived contract is no longer an active mandate.
 - **Audit trail:** every gated decision is appended to
   `~/.local/share/opencode/audit/spec-gate.jsonl` as
   `{"ts","sessionID","tool","targets","root","decision","reason","spec"}` —
@@ -156,7 +158,9 @@ and is **always refused** for `docs/**`.
   (audit only; it never drives aging/ordering). `--all`/`--changed` skip it as
   `needs-record` (exit 3) unless `--record-missing` (or `--restamp`) is given.
   `--all`/`--changed` also skip DONE, indexes and `undeclared`; `--include-done`
-  lifts only the DONE skip. A restamp/record adds `previous_sha256`,
+  lifts only the DONE skip. DONE is decided under `freshness.model`: under
+  `hybrid` a committed `verify/**` keeps the contract DONE, so `--all` skips
+  it too. A restamp/record adds `previous_sha256`,
   `scope_allow`, `scope_deny`, `dod_ids` and `retention` to the record (readers
   ignore unknown fields).
 - **Approval conflicts.** `deny` is **global**: it is checked over every active
@@ -182,11 +186,14 @@ and is **always refused** for `docs/**`.
   index/undeclared/archive return `state: null` with `role`/`active`;
   `INVALID` is exit 1; `--brief` prints
   `orphans: evidence=N approval=M retired=R` and never mirrors project-level
-  flags into each contract), `bin/dod-run [--spec <slug|path>]` (requires a valid
+  flags into each contract; the report names `freshness.model` and every check
+  exposes `scope_digest_algo`, attested `scope_dirty` and `stale_reason`),
+  `bin/dod-run [--spec <slug|path>]` (requires a valid
   approval for the current spec bytes; without one it exits 2 and writes no
   evidence; the approval store is the fixed `spec_scope.APPROVALS_DIR`, with no
   `--approvals-dir`/env override; it re-checks the digest before the first check
-  (TOCTOU guard), then executes the DoD checks → `verify/<id>.json`; only active
+  (TOCTOU guard), then executes the DoD checks → `verify/<id>.json` v3 with
+  `scope_digest_algo`/`scope_dirty`; only active
   contracts have a `dod` circuit — index/undeclared/archive are refused without
   writing evidence),
   `bin/docs-lint [<path>] [--spec <slug|path>] [--json] [--quiet]`
@@ -202,7 +209,9 @@ and is **always refused** for `docs/**`.
   representative through the sibling `dod-run` (sibling preferred over `$PATH`),
   then writes the other members' evidence itself under a guard: only the same spec + same
   `spec_sha256` may be replaced, foreign/unparseable member evidence stays
-  byte-identical, member `spec` is root-relative, draft/unapproved contracts are
+  byte-identical, member `spec` is root-relative, member evidence is v3
+  (`scope_digest_algo: "v2"`, the member's own `scope_dirty` sampled at plan
+  time), draft/unapproved contracts are
   excluded, duplicate check ids refuse the group without execution, and exit is
   1 if any group is refused or not green; the store is the same fixed
   `spec_scope.APPROVALS_DIR`, no flag/env), `bin/spec-retire <slug> --done`
@@ -226,17 +235,42 @@ The human may also type `/spec-approve <spec>` in the TUI
 (`command/spec-approve.md`; the shell block runs in the client process, not as
 an agent tool).
 
+- **Project freshness policy (`ARCH.md` `kit-policy`).** `freshness.model` is
+  `hybrid` (kit default), `scope` (live `optflow-seg` compatibility) or `head`
+  (legacy). A missing `freshness`/`model` means `hybrid`; an unknown value or a
+  wrong type is a `PolicyError` (clean error in `spec-status`/`spec-retire`/
+  `spec-approve --all`, warning in `spec-preflight`), never a guessed default.
+  The project value wins over the kit default. `hybrid` is:
+
+  $$\text{hybridFresh} = [\text{ev.tree\_dirty}=\text{false}]
+    \land [\text{ev.scope\_dirty}=\text{false}]
+    \land [\text{ev.scope\_digest\_algo}=\text{"v2"}]
+    \land \operatorname{ancestry}(\text{ev.git\_head}, \text{HEAD})
+    \land [\text{ev.scope\_sha256}=\operatorname{scopeDigest}_2(S)]
+    \land \lnot\operatorname{scopeDirty}(S)$$
+
+  `scope` compares `scope_sha256` only (no ancestry; a missing recorded digest
+  or current digest falls back to the HEAD rule); `head` is the legacy
+  `git_head == HEAD && tree_dirty == false`. The kit does **not** modify or
+  install into `optflow-seg`: its `documentation/agents/workflow.md` and
+  `scope_sha256` stay authoritative. If the kit is ever installed there, the
+  project must declare `freshness.model: scope`; `hybrid` must not override it.
 - **Task state is derived, never stored.** There is no `.slim/state.json` and no
   `r6` counter. `bin/spec-status` computes `INTAKE → SPEC_DESIGN → APPROVED →
   VERIFY → DONE` read-only from the spec bytes, the approval records and
   `verify/*.json`; `DISCOVERY` and `AUTONOMOUS_EXEC` are prose only. Editing the
   spec invalidates the approval **and** the evidence — the same `sha256` rule.
-  `DONE` requires every declared check to have `verify/<id>.json` with a matching
-  `spec_sha256`, `exit_code == 0`, `git_head == HEAD` **and** `tree_dirty ==
-  false` (evidence v2, GOV-4); legacy evidence without `git_head`, or evidence
-  from another revision / from a dirty tree, is **stale** and yields `VERIFY`,
-  never `DONE` (each check carries a `stale` flag; the report shows the current
-  `worktree.head/dirty`). `spec-status` and `contract_state` share one renderer
+  `DONE` requires every declared check to be present (matching `spec_sha256`),
+  exit 0 and **fresh under the selected `freshness.model`** (evidence v3,
+  GOV-4). Under default `hybrid`, evidence captured at `X` stays fresh while
+  `X` is an ancestor of `HEAD`, the recorded `scope_sha256` equals the current
+  digest and the current scope is clean; committing `verify/**` or unrelated
+  commits no longer stales it. Legacy v2 evidence without `scope_digest_algo`
+  is stale under `hybrid`; under `scope` a recorded digest is compared (HEAD
+  fallback only when it is absent); `head` keeps the old HEAD rule. A stale
+  check yields `VERIFY`, never `DONE`; each check carries `stale`,
+  `stale_reason`, `scope_digest_algo` and attested `scope_dirty`.
+  `spec-status` and `contract_state` share one renderer
   (`spec_scope.evidence_state`); index/`undeclared`/`archive/**` reports carry
   `state: null` (archive: `active:false`), and a malformed, unsafe or duplicate
   `dod` block is the explicit `INVALID` state (exit 1), never APPROVED/DONE.
@@ -257,19 +291,23 @@ an agent tool).
   `dod-run`/`wave-run --execute`. It re-reads the bytes and compares the digest
   before the first check (TOCTOU guard), then executes the checks (destructive
   commands are refused before execution, default timeout 900 s, contract specs
-  only) and writes `verify/<id>.json` — schema v2:
+  only) and writes `verify/<id>.json` — schema v3:
   `{check, cmd, exit_code, started_at, finished_at, duration_s, spec,
-  spec_sha256, tail, git_head, tree_dirty, scope_sha256}` — which **is
-  committed**: it is proof, not junk. Ids are validated by one strict parser,
-  `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`; path separators, `.`/`..` segments,
-  absolute/empty ids, ids over 128 chars and duplicates are refused by
-  `spec-approve` (always, not only `--strict`), `dod-run` and `spec-preflight`;
-  `spec-status` reports them as `INVALID` (exit 1). Evidence is read only from
-  `verify/<id>.json`. The attestation triple is captured once before the first
-  check; commit everything outside `.slim/spec/**`, `.slim/drafts/**` and
-  `verify/**` **before** `dod-run`, otherwise `tree_dirty=true` and `DONE` stays
-  unreachable (`tree_dirty` ignores the drafts zone, so a scratch note does not
-  block DONE). `bin/docs-lint` lints contracts only (index → at most a WARNING,
+  spec_sha256, tail, git_head, tree_dirty, scope_sha256, scope_digest_algo,
+  scope_dirty}` — which **is committed**: it is proof, not junk. Ids are
+  validated by one strict parser, `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`; path
+  separators, `.`/`..` segments, absolute/empty ids, ids over 128 chars and
+  duplicates are refused by `spec-approve` (always, not only `--strict`),
+  `dod-run` and `spec-preflight`; `spec-status` reports them as `INVALID`
+  (exit 1). Evidence is read only from `verify/<id>.json`. The attestation
+  (including `git_head`, `scope_sha256`, `scope_digest_algo: "v2"` and
+  `scope_dirty`) is captured once before the first check; commit everything
+  outside `.slim/spec/**`, `.slim/drafts/**` and `verify/**` **before**
+  `dod-run`, otherwise `tree_dirty=true` and `DONE` stays unreachable
+  (`tree_dirty` ignores the drafts zone, so a scratch note does not block
+  DONE). Committing `verify/**` **after** the run is safe under `hybrid`: the
+  evidence stays fresh while `X` is an ancestor and the scope digest is
+  unchanged. `bin/docs-lint` lints contracts only (index → at most a WARNING,
   undeclared → exactly one ERROR), validates the `scope` fence (broken form =
   ERROR, missing/empty = WARNING) and errors when a DoD check `id` collides
   inside one spec or across two contracts (the flat `verify/<id>.json` store
@@ -284,21 +322,23 @@ an agent tool).
   and deliberately does **not** open `docs/**`.
 - **Rollback:** `rm ~/.config/opencode/plugins/spec-gate.ts` + restart.
 - **Honest limitation:** this is a **soft guardrail, not a security boundary**.
-  0.4.1 closes tool-path writes to the gate's trust anchors (`trust-anchor`) and
+  0.5.0 closes tool-path writes to the gate's trust anchors (`trust-anchor`) and
   to `GATE-OFF`/`ARCH.md` (`gate-control`), and resolves logical+canonical paths
   so a symlink cannot dodge `docs/**` or the project root. But `bash`
   (`python -m *` is allowlisted), Code-Mode `execute` and the
-  `spec-new`/`dod-run` shell paths still sit outside the gate: a shell can write
-  the approval store, the plugin or `GATE-OFF` directly. `execute` carries no
+  `spec-new`/`dod-run` shell paths still sit outside the gate: a shell with the
+  same uid can write the approval store, the plugin or `GATE-OFF` directly. `execute` carries no
   path args and is unmodeled; an MCP writer may resolve a path from its own
   server root (serena `relative_path`), so the checked path can differ from the
-  written one. Kernel-level read-only mounting belongs to the deferred oclab
-  Stage 3. 0.4.1 does **not** implement a freshness check over `scope_sha256`
-  (an ADR decision), worktree lanes, repo-scoped approvals or manifest fixes.
-  A nested `.git` under a gated root is an intentional repo boundary and can act
-  as an agent-writable off-switch (`findRoot` stops at `.git`); unanchored config
-  (`opencode.json`, `skills/**`, `AGENTS.md`) is not a tool-gate anchor; `bash`
-  remains the general bypass.
+  written one. Hybrid freshness requires git: no git ⇒ `VERIFY`; rebase/squash/
+  force-push changes ancestry, so evidence must be re-run. `scope` is a
+  project-policy override (research M4/H2 risk), not a safety-equivalence claim.
+  Kernel-level read-only mounting belongs to the deferred oclab Stage 3. 0.5.0
+  does **not** implement worktree lanes, repo-scoped approvals, namespaced
+  evidence or manifest fixes. A nested `.git` under a gated root is an
+  intentional repo boundary and can act as an agent-writable off-switch
+  (`findRoot` stops at `.git`); unanchored config (`opencode.json`, `skills/**`,
+  `AGENTS.md`) is not a tool-gate anchor; `bash` remains the general bypass.
 
 ## Agents
 
@@ -512,7 +552,7 @@ The deprecated, inert `.opencode/` pack was deleted; global skills live in
   still permissive to *append* forgery), forwarding the journal to syslog/file-tail
   configured **outside** the hook, and pinning release hashes in Git. The hook
   performs **no** network or extra-file writes.
-- **Policy (d)-lite.** `verify/**` is tracked proof (schema v2), and "a release is not
+- **Policy (d)-lite.** `verify/**` is tracked proof (schema v3), and "a release is not
   a release until `git push`": the remote is the trust boundary, because a local
   `.git` is rewritable by the same user.
 - **Approvals are host-local.** Approval records

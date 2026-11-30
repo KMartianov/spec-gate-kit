@@ -181,7 +181,12 @@ def write_evidence(
     exit_code: int = 0,
     tree_dirty: bool = False,
 ) -> Path:
-    """Evidence shaped exactly as ``contract_state`` reads it (GOV-4 v2)."""
+    """Evidence shaped exactly as ``contract_state`` reads it (GOV-4 v3).
+
+    A fresh hybrid capture: clean tree, clean scope, the ``v2`` digest marker and
+    the digest of the spec's declared scope at write time.
+    """
+    scope = spec_scope.parse_scope(spec.read_text(encoding="utf-8"))
     record = {
         "check": check_id,
         "cmd": "true",
@@ -194,7 +199,9 @@ def write_evidence(
         "tail": "",
         "git_head": head,
         "tree_dirty": tree_dirty,
-        "scope_sha256": None,
+        "scope_sha256": spec_scope.scope_digest(root, scope),
+        "scope_digest_algo": spec_scope.scope_digest_algo,
+        "scope_dirty": False,
     }
     path = root / "verify" / f"{check_id}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -353,6 +360,25 @@ def test_done_flag_is_accepted_on_done(tmp_path: Path) -> None:
     assert archive_path(spec).is_file()
 
 
+def test_done_flag_works_after_the_evidence_commit(tmp_path: Path) -> None:
+    """Hybrid: committing verify/** keeps DONE, so the agent may retire with --done."""
+    root, spec, approvals = make_done(tmp_path)
+    evidence_head = git_head(root)
+
+    commit_all(root, "commit the proof")
+
+    assert git_head(root) != evidence_head
+    assert spec_scope.contract_state(root, spec, approvals) == "DONE"
+
+    result = run(root, approvals, "alpha", "--done", "--json")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["state"] == "DONE"
+    assert payload["freshness"] == "hybrid"
+    assert archive_path(spec).is_file()
+
+
 def test_force_allows_a_non_done_contract(tmp_path: Path) -> None:
     root = make_repo(tmp_path)
     spec = root / ".slim" / "spec" / "alpha.md"
@@ -412,30 +438,52 @@ def test_policy_standing_blocks_without_force(tmp_path: Path) -> None:
     assert archive_path(spec).is_file()
 
 
-def test_invalid_policy_warns_and_fails_safe(tmp_path: Path) -> None:
+def test_invalid_policy_is_a_clean_refusal(tmp_path: Path) -> None:
+    """An unreadable policy has no freshness model: DONE cannot be proven."""
     root, spec, approvals = make_done(tmp_path)
     (root / "ARCH.md").write_text("```kit-policy\n{not json\n```\n", encoding="utf-8")
 
     refused = run(root, approvals, "alpha")
 
-    assert refused.returncode == 2
-    assert "warning" in refused.stderr and "kit-policy" in refused.stderr
-    assert "standing" in refused.stderr
+    assert refused.returncode == 2, refused.stdout + refused.stderr
+    assert "spec-retire: error:" in refused.stderr
+    assert "kit-policy" in refused.stderr and "freshness" in refused.stderr
+    assert "Traceback" not in refused.stderr
+    assert spec.is_file() and not archive_path(spec).exists()
+
+    forced = run(root, approvals, "alpha", "--force")
+    assert forced.returncode == 2  # a broken policy is not a --force case
     assert spec.is_file()
 
 
-def test_explicit_task_retention_survives_a_broken_policy(tmp_path: Path) -> None:
+def test_invalid_freshness_model_is_a_clean_refusal(tmp_path: Path) -> None:
+    root, spec, approvals = make_done(tmp_path)
+    (root / "ARCH.md").write_text(
+        '```kit-policy\n{"freshness": {"model": "legacy"}}\n```\n', encoding="utf-8"
+    )
+
+    result = run(root, approvals, "alpha")
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "freshness.model" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert spec.is_file() and not archive_path(spec).exists()
+
+
+def test_broken_policy_refuses_even_with_explicit_task_retention(tmp_path: Path) -> None:
     root, spec, approvals = make_done(tmp_path, retention="task")
     (root / "ARCH.md").write_text("```kit-policy\n{not json\n```\n", encoding="utf-8")
+    # The header still wins locally for display (retention_for), but the CLI
+    # cannot derive a state at all without a freshness model.
     assert spec_scope.retention_for(
         root, spec.read_text(encoding="utf-8"), on_policy_error="standing"
     ) == "task"
 
     result = run(root, approvals, "alpha")
 
-    assert result.returncode == 0, result.stderr  # the header wins over the policy
-    assert "warning" in result.stderr  # ...but the broken policy is still surfaced
-    assert archive_path(spec).is_file()
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "kit-policy" in result.stderr and "Traceback" not in result.stderr
+    assert spec.is_file() and not archive_path(spec).exists()
 
 
 # ---------------------------------------------------------------------------
@@ -566,6 +614,7 @@ def test_dry_run_prints_plan_and_writes_nothing(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert "would retire alpha" in result.stdout
     assert "state=DONE" in result.stdout
+    assert "freshness=hybrid" in result.stdout
     assert "retention=task" in result.stdout
     assert f"from: {spec.resolve()}" in result.stdout
     assert f"to  : {archive.resolve()}" in result.stdout
@@ -588,6 +637,7 @@ def test_json_dry_run_payload(tmp_path: Path) -> None:
     assert payload == {
         "slug": "alpha",
         "state": "DONE",
+        "freshness": "hybrid",
         "retention": "task",
         "from": str(spec.resolve()),
         "to": str(archive.resolve()),
@@ -607,12 +657,22 @@ def test_json_success_payload(tmp_path: Path) -> None:
     payload = json.loads(result.stdout)
     assert payload["slug"] == "alpha"
     assert payload["state"] == "DONE"
+    assert payload["freshness"] == "hybrid"
     assert payload["retention"] == "task"
     assert payload["from"] == str(spec.resolve())
     assert payload["to"] == str(archive.resolve())
     assert payload["moved"] is True
     assert payload["deny"] == []
-    assert set(payload) == {"slug", "state", "retention", "from", "to", "moved", "deny"}
+    assert set(payload) == {
+        "slug",
+        "state",
+        "freshness",
+        "retention",
+        "from",
+        "to",
+        "moved",
+        "deny",
+    }
     assert archive.is_file()
 
 

@@ -31,6 +31,8 @@ import pytest
 
 BIN = Path(__file__).resolve().parents[1]  # config/bin (repo-local, never the live machine)
 CLI = BIN / "spec-approve"
+sys.path.insert(0, str(BIN))
+import spec_scope  # noqa: E402  (shared governance semantics)
 
 SCOPE_OK = '{"allow": ["src/**"], "deny": []}'
 DOD_OK = '{"checks": [{"id": "smoke", "cmd": "true"}]}'
@@ -181,7 +183,13 @@ def make_repo(tmp_path: Path, *, name: str = "proj") -> Path:
 
 
 def write_evidence(root: Path, check_id: str, *, spec_rel: str, digest: str) -> Path:
-    """Attested (passing at HEAD) evidence: the only way a contract reads DONE."""
+    """Attested (passing at HEAD) evidence v3: the only way a contract reads DONE.
+
+    The freshness fields are the ones ``dod-run`` captures: the spec's declared
+    scope digest now, the ``v2`` marker and a clean scope.  Committing this file
+    afterwards (a new HEAD, the same scope) must keep the contract DONE.
+    """
+    scope = spec_scope.parse_scope((root / spec_rel).read_text(encoding="utf-8"))
     record = {
         "check": check_id,
         "cmd": "true",
@@ -189,6 +197,9 @@ def write_evidence(root: Path, check_id: str, *, spec_rel: str, digest: str) -> 
         "spec_sha256": digest,
         "git_head": git_head(root),
         "tree_dirty": False,
+        "scope_sha256": spec_scope.scope_digest(root, scope),
+        "scope_digest_algo": spec_scope.scope_digest_algo,
+        "scope_dirty": False,
         "spec": spec_rel,
     }
     path = root / "verify" / f"{check_id}.json"
@@ -637,6 +648,9 @@ def test_all_skips_done_unless_include_done(tmp_path: Path) -> None:
     write_evidence(
         root, "alpha-check", spec_rel=".slim/spec/alpha.md", digest=sha_file(alpha)
     )
+    evidence_head = git_head(root)
+    commit_all(root, "commit the proof")  # hybrid: the DONE verdict survives it
+    assert git_head(root) != evidence_head
     alpha_before = sha_file(alpha)
     alpha_record = next(
         path
@@ -660,6 +674,31 @@ def test_all_skips_done_unless_include_done(tmp_path: Path) -> None:
     assert "skipped alpha (DONE" not in included.stdout
     assert "unchanged alpha" in included.stdout
     assert sha_file(alpha) == alpha_before
+
+
+# ---------------------------------------------------------------------------
+# 18b. an invalid ARCH.md freshness policy is a clean bulk error (spec §3.1)
+# ---------------------------------------------------------------------------
+
+
+def test_all_with_an_invalid_policy_is_a_clean_error(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+    spec = make_spec(root / ".slim" / "spec" / "alpha.md")
+    (root / "ARCH.md").write_text(
+        '```kit-policy\n{"freshness": {"model": "legacy"}}\n```\n', encoding="utf-8"
+    )
+    before = sha_file(spec)
+
+    for mode in ("--all", "--changed"):
+        result = run(root, approvals, mode)
+
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "spec-approve: error:" in result.stderr
+        assert "freshness.model" in result.stderr
+        assert "Traceback" not in result.stderr
+        assert sha_file(spec) == before  # nothing was approved
+        assert records(approvals) == []
 
 
 # ---------------------------------------------------------------------------

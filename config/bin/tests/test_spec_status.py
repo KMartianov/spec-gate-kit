@@ -24,8 +24,14 @@ with
 $$
 \text{passing} = \text{hash\_matches} \land (\text{exit\_code}=0) \land \neg\,\text{stale},
 \qquad
-\text{stale} = (\text{git\_head}\ne\text{HEAD}) \lor \text{tree\_dirty} \lor \text{git\_head}=\varnothing
+\text{stale} = \text{freshness.model}(H) \text{ says the check is not fresh}
 $$
+
+Freshness follows ``ARCH.md`` ``kit-policy`` ``freshness.model`` (§3.4):
+``hybrid`` (default) requires a clean tree and scope at capture, the ``v2``
+digest marker, an ancestor ``git_head`` and the current scope digest with a
+clean scope; ``scope`` compares only ``scope_sha256``; ``head`` is the legacy
+``git_head == HEAD`` rule.  An invalid policy is a clean exit-1 error.
 
 INTAKE is observable as an empty contract listing: a project with
 ``.slim/spec/`` but no spec file yet has no report element at all.  The
@@ -63,6 +69,10 @@ SCOPE_OK = '{"allow": ["src/**"], "deny": []}'
 DOD_TWO = '{"checks": [{"id": "a1", "cmd": "true"}, {"id": "a2", "cmd": "true"}]}'
 
 GIT_ENV = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+
+#: Sentinels for hand-crafted evidence shapes (v2/legacy and fresh v3).
+_COMPUTE = object()  # compute the current declared-scope digest
+_OMIT = object()  # leave the key out of the record entirely
 
 
 # ---------------------------------------------------------------------------
@@ -200,6 +210,16 @@ def record_dir(root: Path, home: Path) -> Path:
     )
 
 
+def write_policy(root: Path, model: object) -> Path:
+    """ARCH.md with a ``freshness.model`` (the project-policy override, §3.1)."""
+    path = root / "ARCH.md"
+    path.write_text(
+        "```kit-policy\n" + json.dumps({"freshness": {"model": model}}) + "\n```\n",
+        encoding="utf-8",
+    )
+    return path
+
+
 def write_evidence(
     root: Path,
     spec: Path,
@@ -210,8 +230,21 @@ def write_evidence(
     exit_code: int = 0,
     digest: str | None = None,
     include_git_head: bool = True,
+    scope_sha256: object = _COMPUTE,
+    scope_digest_algo: object = spec_scope.scope_digest_algo,
+    scope_dirty: object = False,
 ) -> Path:
-    """Evidence v2-shaped file; fields spec-status actually reads are explicit."""
+    """Evidence v3-shaped file; fields spec-status actually reads are explicit.
+
+    ``scope_sha256`` defaults to the digest of the spec's *declared* scope as
+    it is now (what ``dod-run`` captures); ``_OMIT`` leaves the key out and an
+    explicit value (including ``None``) is written verbatim, which builds the
+    legacy v2 shapes the hybrid model must reject.  Only the reader is under
+    test here, so no writer is invoked.
+    """
+    if scope_sha256 is _COMPUTE:
+        text = spec.read_text(encoding="utf-8")
+        scope_sha256 = spec_scope.scope_digest(root, spec_scope.parse_scope(text))
     record: dict = {
         "check": check_id,
         "cmd": "true",
@@ -223,10 +256,15 @@ def write_evidence(
         "spec_sha256": digest if digest is not None else sha_file(spec),
         "tail": "",
         "tree_dirty": tree_dirty,
-        "scope_sha256": None,
     }
     if include_git_head:
         record["git_head"] = git_head_value
+    if scope_sha256 is not _OMIT:
+        record["scope_sha256"] = scope_sha256
+    if scope_digest_algo is not _OMIT:
+        record["scope_digest_algo"] = scope_digest_algo
+    if scope_dirty is not _OMIT:
+        record["scope_dirty"] = scope_dirty
     path = root / "verify" / f"{check_id}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -394,6 +432,184 @@ def test_done_when_all_checks_pass(tmp_path: Path) -> None:
     assert report["state"] == "DONE"
     assert all(check["passing"] for check in report["checks"])
     assert report["worktree"] == {"head": head, "dirty": False}
+    assert report["freshness"] == "hybrid"
+    for check in report["checks"]:
+        assert check["stale"] is False and check["stale_reason"] == []
+        assert check["scope_digest_algo"] == "v2" and check["scope_dirty"] is False
+
+
+# ---------------------------------------------------------------------------
+# Hybrid freshness (§3.3-§3.5): ancestry + unchanged scope, not literal HEAD
+# ---------------------------------------------------------------------------
+
+
+def test_done_survives_the_evidence_commit(tmp_path: Path) -> None:
+    """The documented flow -- commit code, dod-run, commit verify/** -- stays DONE."""
+    root, _spec, home = done_fixture(tmp_path)
+    evidence_head = git_head(root)
+
+    commit_all(root)  # the proof (verify/**) and the approved spec are committed
+    assert git_head(root) != evidence_head
+
+    report = report_of(run(root, home, "--spec", "alpha", "--json"))
+
+    assert report["state"] == "DONE"
+    assert report["freshness"] == "hybrid"
+    assert report["worktree"]["head"] == git_head(root)
+    for check in report["checks"]:
+        assert check["passing"] is True
+        assert check["stale_reason"] == []
+        assert check["git_head"] == evidence_head  # bound to X, not to HEAD
+
+    human = run(root, home, "--spec", "alpha")
+    assert "Derived state (read-only, no store): DONE" in human.stdout
+    assert "freshness  : hybrid" in human.stdout
+    assert f"head={git_head(root)}" in human.stdout
+
+
+def test_unrelated_commit_outside_the_scope_keeps_done(tmp_path: Path) -> None:
+    root, _spec, home = done_fixture(tmp_path)
+    (root / "notes.txt").write_text("outside src/**\n", encoding="utf-8")
+    commit_all(root)
+
+    report = report_of(run(root, home, "--spec", "alpha", "--json"))
+
+    assert report["state"] == "DONE"
+    assert all(check["stale_reason"] == [] for check in report["checks"])
+
+
+def test_scope_change_after_evidence_is_verify(tmp_path: Path) -> None:
+    root, _spec, home = done_fixture(tmp_path)
+    (root / "src" / "common.py").write_text("# changed inside the scope\n", encoding="utf-8")
+    commit_all(root)  # the scope digest changes; ancestry still holds
+
+    report = report_of(run(root, home, "--spec", "alpha", "--json"))
+
+    assert report["state"] == "VERIFY"
+    reasons = {reason for check in report["checks"] for reason in check["stale_reason"]}
+    assert "scope-changed" in reasons
+    assert "not-an-ancestor" not in reasons  # the commit moved HEAD only
+    assert all(check["passing"] is False for check in report["checks"])
+
+
+def test_untracked_file_in_scope_is_verify(tmp_path: Path) -> None:
+    """Invariant 7: an untracked non-ignored file in the scope stales evidence."""
+    root, _spec, home = done_fixture(tmp_path)
+    (root / "src" / "new.py").write_text("# untracked, inside src/**\n", encoding="utf-8")
+
+    report = report_of(run(root, home, "--spec", "alpha", "--json"))
+
+    assert report["state"] == "VERIFY"
+    reasons = {reason for check in report["checks"] for reason in check["stale_reason"]}
+    assert "scope-dirty" in reasons
+
+
+def test_v2_evidence_is_stale_under_hybrid(tmp_path: Path) -> None:
+    """A v2 record (no algo marker, null digest) can never read DONE by default."""
+    root = make_repo(tmp_path)
+    home = tmp_path / "home"
+    spec = root / ".slim" / "spec" / "alpha.md"
+    approve_fixture(root, home, spec)
+    head = git_head(root)
+    for check_id in ("a1", "a2"):
+        write_evidence(
+            root,
+            spec,
+            check_id,
+            git_head_value=head,
+            scope_sha256=None,
+            scope_digest_algo=_OMIT,
+            scope_dirty=_OMIT,
+        )
+
+    report = report_of(run(root, home, "--spec", "alpha", "--json"))
+
+    assert report["state"] == "VERIFY"
+    a1 = report["checks"][0]
+    assert a1["present"] is True and a1["stale"] is True and a1["passing"] is False
+    assert "missing-scope-digest-algo" in a1["stale_reason"]
+    assert "missing-scope-sha256" in a1["stale_reason"]
+    assert a1["scope_digest_algo"] is None and a1["scope_sha256"] is None
+
+
+def test_scope_model_compares_the_digest_without_ancestry(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    write_policy(root, "scope")
+    commit_all(root)
+    home = tmp_path / "home"
+    spec = root / ".slim" / "spec" / "alpha.md"
+    approve_fixture(root, home, spec)
+    head = git_head(root)
+    for check_id in ("a1", "a2"):
+        write_evidence(root, spec, check_id, git_head_value=head)
+
+    at_head = report_of(run(root, home, "--spec", "alpha", "--json"))
+    assert at_head["state"] == "DONE"
+    assert at_head["freshness"] == "scope"
+
+    commit_all(root)  # HEAD moves, the digest does not: scope has no ancestry rule
+    after_commit = report_of(run(root, home, "--spec", "alpha", "--json"))
+    assert after_commit["state"] == "DONE"
+    assert all(check["stale_reason"] == [] for check in after_commit["checks"])
+
+    (root / "src" / "common.py").write_text("# changed\n", encoding="utf-8")
+    commit_all(root)
+    changed = report_of(run(root, home, "--spec", "alpha", "--json"))
+    assert changed["state"] == "VERIFY"
+    assert {r for check in changed["checks"] for r in check["stale_reason"]} == {
+        "scope-changed"
+    }
+
+
+def test_head_model_keeps_the_legacy_rule(tmp_path: Path) -> None:
+    root = make_repo(tmp_path)
+    write_policy(root, "head")
+    commit_all(root)
+    home = tmp_path / "home"
+    spec = root / ".slim" / "spec" / "alpha.md"
+    approve_fixture(root, home, spec)
+    head = git_head(root)
+    for check_id in ("a1", "a2"):
+        # The legacy rule needs only git_head/tree_dirty: no scope fields at all.
+        write_evidence(
+            root,
+            spec,
+            check_id,
+            git_head_value=head,
+            scope_sha256=_OMIT,
+            scope_digest_algo=_OMIT,
+            scope_dirty=_OMIT,
+        )
+
+    at_head = report_of(run(root, home, "--spec", "alpha", "--json"))
+    assert at_head["state"] == "DONE"
+    assert at_head["freshness"] == "head"
+
+    commit_all(root)  # head policy does not use scope: any commit stales the proof
+    after_commit = report_of(run(root, home, "--spec", "alpha", "--json"))
+    assert after_commit["state"] == "VERIFY"
+    reasons = {r for check in after_commit["checks"] for r in check["stale_reason"]}
+    assert reasons == {"head-mismatch"}
+
+
+@pytest.mark.parametrize(
+    "policy",
+    ['{"freshness": {"model": "legacy"}}', '{"freshness": {"model": 3}}', "{not json"],
+)
+def test_invalid_policy_is_a_clean_error(tmp_path: Path, policy: str) -> None:
+    root = make_repo(tmp_path)
+    (root / "ARCH.md").write_text(f"```kit-policy\n{policy}\n```\n", encoding="utf-8")
+    home = tmp_path / "home"
+
+    json_run = run(root, home, "--spec", "alpha", "--json")
+    human = run(root, home, "--spec", "alpha")
+
+    for result in (json_run, human):
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "spec-status: error:" in result.stderr
+        assert "kit-policy" in result.stderr
+        assert "Traceback" not in result.stderr
+    assert json_run.stdout == ""  # no report is fabricated under an unknown model
 
 
 # ---------------------------------------------------------------------------
@@ -433,6 +649,7 @@ def test_foreign_git_head_is_stale_and_verify(tmp_path: Path) -> None:
     a1 = report["checks"][0]
     assert a1["present"] is True and a1["stale"] is True and a1["passing"] is False
     assert a1["git_head"] == "f" * 40
+    assert "not-an-ancestor" in a1["stale_reason"]
 
 
 def test_dirty_tree_is_stale_and_verify(tmp_path: Path) -> None:
@@ -449,6 +666,8 @@ def test_dirty_tree_is_stale_and_verify(tmp_path: Path) -> None:
     assert report["worktree"]["dirty"] is True
     a1 = report["checks"][0]
     assert a1["tree_dirty"] is True and a1["stale"] is True and a1["passing"] is False
+    assert "tree-dirty" in a1["stale_reason"]
+    assert "scope-dirty" in a1["stale_reason"]  # the untracked src/dirty.py
 
     human = run(root, home, "--spec", "alpha")
     assert "Derived state (read-only, no store): VERIFY" in human.stdout
@@ -466,6 +685,7 @@ def test_legacy_evidence_without_git_head_is_stale(tmp_path: Path) -> None:
     assert report["state"] == "VERIFY"  # legacy evidence can never reach DONE
     a1 = report["checks"][0]
     assert a1["git_head"] is None and a1["stale"] is True and a1["passing"] is False
+    assert "missing-git-head" in a1["stale_reason"]
 
 
 # ---------------------------------------------------------------------------
@@ -480,6 +700,7 @@ REPORT_KEYS = {
     "active",
     "spec_sha256",
     "approval_record",
+    "freshness",
     "declared",
     "scope",
     "worktree",
@@ -508,6 +729,7 @@ def test_default_output_and_existing_json_keys_unchanged(tmp_path: Path) -> None
     assert report["age_days"] == 0
     assert report["retention"] == "task"
     assert report["flags"] == []
+    assert report["freshness"] == "hybrid"
     assert report["orphans"] == {"evidence": [], "approvals": [], "retired": []}
 
 
@@ -537,6 +759,7 @@ def test_brief_portfolio_view(tmp_path: Path) -> None:
     assert lines[0] == f"root   : {root}"
     assert lines[1] == f"head   : {head}"
     assert lines[2] == "dirty  : no"
+    assert lines[3] == "fresh  : hybrid"
     assert (
         "alpha  DONE  approval=ok  checks=2/2  flags=retire-candidate  retention=task"
         in lines
@@ -812,6 +1035,7 @@ def test_non_contract_report_has_additive_keys(tmp_path: Path) -> None:
 
     assert report["role"] == "index"
     assert report["state"] is None
+    assert report["freshness"] == "hybrid"  # additive: the model of the project
     assert report["retention"] is None
     assert report["flags"] == []
     assert set(report["orphans"]) == {"evidence", "approvals", "retired"}

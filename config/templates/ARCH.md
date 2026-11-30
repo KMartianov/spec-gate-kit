@@ -29,6 +29,9 @@
     "profile": "none",
     "roots": ["docs", "documentation"]
   },
+  "freshness": {
+    "model": "hybrid"
+  },
   "retention": {
     "default": "task"
   }
@@ -47,7 +50,12 @@
 | `lane.branch` | шаблон с `{slug}` | имя ветки; проект может переопределить |
 | `docs.profile` | `none`, `draft`, `release` | когда разрешены stable docs |
 | `docs.roots` | список путей | где живёт публикуемая документация |
+| `freshness.model` | `hybrid`, `scope`, `head` | как проверяется свежесть evidence: hybrid ancestry (default kit), live `scope_sha256` (например `optflow-seg`), legacy HEAD |
 | `retention.default` | `task`, `standing` | можно ли агенту архивировать DONE-контракт |
+
+`freshness.model` — **проектное** значение. Если проект (например,
+`optflow-seg`) объявляет `scope`, kit обязан использовать его, а не default
+`hybrid`: правила владельца важнее kit. `hybrid` не переопределяет проект.
 
 ## Правила конфликта
 

@@ -143,14 +143,18 @@ hardcoded gate-control в плагине: их нельзя записать too
   `dod`-контур существует ТОЛЬКО у контрактов (`spec`): индекс (`roadmap`/`index`),
   `undeclared` и `archive/**` не выбираются `dod-run`.
 
-  Evidence v2 добавляет к записи аттестацию ревизии кода:
-  `git_head` (40-hex|null), `tree_dirty` (bool), `scope_sha256` (64-hex|null) —
-  тройка снимается ОДИН раз до первой проверки. `spec-status` считает проверку
-  passing только при `exit_code == 0`, совпадении `spec_sha256` и свежести:
-  `git_head == HEAD` и `tree_dirty == false`; иначе — `VERIFY` (stale), не `DONE`.
-  Перед прогоном закоммитьте всё вне `.slim/spec/**` и `verify/**`, иначе
-  `tree_dirty=true` и `DONE` недостижим. Сам `verify/**` коммитится: это
-  доказательство, а не мусор.
+  Evidence v3 добавляет к записи аттестацию ревизии кода:
+  `git_head` (40-hex|null), `tree_dirty` (bool), `scope_sha256` (64-hex|null),
+  `scope_digest_algo` (`v2`), `scope_dirty` (bool) — снимок берётся ОДИН раз
+  до первой проверки. Модель свежести задаёт `ARCH.md` `freshness.model`:
+  - `hybrid` (default kit): `git_head` — предок `HEAD`, scope-файлы не менялись,
+    `scope_dirty=false`; коммит `verify/**` и коммиты вне scope не ломают `DONE`;
+  - `scope` (например, `optflow-seg`): compare `scope_sha256`, без ancestry;
+  - `head`: legacy `git_head == HEAD && tree_dirty == false`.
+  `spec-status` считает check passing при `exit_code == 0`, совпадении
+  `spec_sha256` и freshness выбранной модели; иначе — `VERIFY`, не `DONE`.
+  Перед прогоном закоммитьте всё в scope, иначе `scope_dirty`/`tree_dirty`
+  блокирует `DONE`. Сам `verify/**` коммитится: это доказательство, а не мусор.
 -->
 
 ```dod

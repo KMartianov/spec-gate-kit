@@ -3,17 +3,22 @@ r"""wave-run --execute against the REAL bin/dod-run (no stand-in on ``$PATH``).
 The fake-dod-run harness (``test_wave_run.py``) covers grouping and failure
 semantics; this file closes the integration gap.  A throwaway git project with
 two approved contracts sharing one canonical command is executed through the
-shipped ``dod-run``, which writes genuine evidence v2 for the deterministic
+shipped ``dod-run``, which writes genuine evidence v3 for the deterministic
 representative; ``wave-run`` then fans that run out to the other member with
 explicit provenance.  In symbols, with $G$ one group and $r$ its representative:
 
 $$
 \text{execute}(G) \Rightarrow
-\texttt{verify}/\langle r.id\rangle.json \ \text{(plain dod-run evidence)}
+\texttt{verify}/\langle r.id\rangle.json \ \text{(plain dod-run evidence v3)}
 \;\land\;
 \forall m \in G\setminus\{r\}:\ \texttt{verify}/\langle m.id\rangle.json
-\ \text{(with } \texttt{via}=\text{wave-run)}
+\ \text{(v3 fields + } \texttt{via}=\text{wave-run)}
 $$
+
+Both the representative and every member carry the v3 attestation
+``scope_digest_algo = "v2"``; ``scope_dirty`` is sampled per contract before any
+group runs, so a dirty member scope is recorded truthfully (VERIFY under
+``hybrid``), never refused.
 
 The default (dry-run) invocation must write nothing at all.  ``HOME`` is
 redirected to a fixture directory, so the real approvals store is never read or
@@ -68,14 +73,14 @@ def sha_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def write_spec(root: Path, slug: str, check_id: str) -> Path:
+def write_spec(root: Path, slug: str, check_id: str, *, scope: str = SCOPE_OK) -> Path:
     lines = [
         f"# spec {slug}",
         "",
         "- **Статус спецификации:** `draft`",
         "",
         "```scope",
-        SCOPE_OK,
+        scope,
         "```",
         "",
         "```dod",
@@ -255,21 +260,87 @@ def test_execute_through_real_dod_run_writes_fresh_evidence(tmp_path: Path) -> N
     b1 = json.loads((root / "verify" / "b1.json").read_text(encoding="utf-8"))
 
     head = git_head(root)
-    # Representative: plain dod-run evidence v2, attested to the current revision.
+    # Representative: plain dod-run evidence v3, attested to the current revision.
     assert a1["check"] == "a1" and a1["exit_code"] == 0
     assert a1["git_head"] == head and a1["tree_dirty"] is False
     assert a1["spec"] == ".slim/spec/alpha.md"
     assert a1["spec_sha256"] == sha_file(alpha)
+    assert a1["scope_digest_algo"] == "v2"
+    assert a1["scope_dirty"] is False
+    assert a1["scope_sha256"] == spec_scope.scope_digest(
+        root, spec_scope.parse_scope(alpha.read_text(encoding="utf-8"))
+    )
     assert "via" not in a1
     # Member: its own identity plus explicit provenance for the substitution.
     assert b1["check"] == "b1" and b1["exit_code"] == 0
     assert b1["spec"] == ".slim/spec/beta.md"
     assert b1["spec_sha256"] == sha_file(beta)
+    assert b1["scope_digest_algo"] == "v2"
+    assert b1["scope_dirty"] is False
+    assert b1["scope_sha256"] == spec_scope.scope_digest(
+        root, spec_scope.parse_scope(beta.read_text(encoding="utf-8"))
+    )
     assert b1["via"] == "wave-run"
     assert b1["canon"] == "true"
     assert b1["executed_spec"] == ".slim/spec/alpha.md"
     assert b1["representative_id"] == "a1"
     assert b1["git_head"] == head and b1["tree_dirty"] is False
+
+
+def test_dirty_member_scope_is_attested_not_refused(tmp_path: Path) -> None:
+    """Real dod-run + wave-run: a dirty member scope is recorded, never refused.
+
+    ``alpha`` declares ``src/**`` and ``beta`` declares ``lib/**``; an untracked
+    non-ignored file lives in ``lib/`` only.  Both evidence files are written
+    (exit 0), the shared ``tree_dirty`` view is true for both, and only the
+    member whose own scope is dirty carries ``scope_dirty: true`` -- which makes
+    that contract ``VERIFY`` under the default ``hybrid`` policy.
+    """
+    root = tmp_path / "proj"
+    (root / ".slim" / "spec").mkdir(parents=True)
+    (root / "src").mkdir()
+    (root / "src" / "common.py").write_text("# common\n", encoding="utf-8")
+    (root / "lib").mkdir()
+    (root / "lib" / "base.py").write_text("# lib\n", encoding="utf-8")
+    alpha = write_spec(root, "alpha", "a1")
+    beta = write_spec(root, "beta", "b1", scope='{"allow": ["lib/**"], "deny": []}')
+    git(root, "init", "-q")
+    git(root, "add", "-A")
+    git(
+        root,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-q",
+        "-m",
+        "fixture",
+    )
+    home = tmp_path / "home"
+    approve_fixture(root, home, alpha)
+    approve_fixture(root, home, beta)
+    (root / "lib" / "untracked.py").write_text("# new\n", encoding="utf-8")
+
+    result = run(root, home, "--execute", "--json")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    outcome = json.loads(result.stdout)["results"][0]
+    assert outcome["members_written"] == ["verify/b1.json"]
+    assert outcome["members_skipped"] == []
+
+    a1 = json.loads((root / "verify" / "a1.json").read_text(encoding="utf-8"))
+    b1 = json.loads((root / "verify" / "b1.json").read_text(encoding="utf-8"))
+    assert a1["exit_code"] == 0 and b1["exit_code"] == 0  # never refused
+    assert a1["tree_dirty"] is True and b1["tree_dirty"] is True  # shared revision
+    assert a1["scope_dirty"] is False  # alpha's src/** is clean
+    assert b1["scope_dirty"] is True  # beta's lib/** holds the untracked file
+    assert a1["scope_digest_algo"] == "v2" and b1["scope_digest_algo"] == "v2"
+
+    approvals = home / ".local" / "share" / "opencode" / "approvals"
+    assert spec_scope.contract_state(root, beta, approvals) == "VERIFY"
 
 
 # ---------------------------------------------------------------------------
