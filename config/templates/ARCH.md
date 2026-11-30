@@ -7,7 +7,7 @@
 
 > `ARCH.md` — project-owned. Установщик кита не создаёт, не хеширует и не
 > обновляет его. Шаблон копируется человеком; отсутствие файла означает
-> безопасные defaults (без issue-gate, без lane, `docs_profile: none`).
+> безопасные defaults (без issue-gate, без lane, `docs.profile: none`).
 
 ## Обязательные поля
 
@@ -27,7 +27,7 @@
   },
   "docs": {
     "profile": "none",
-    "roots": ["docs", "documentation"]
+    "roots": ["docs"]
   },
   "freshness": {
     "model": "hybrid"
@@ -48,8 +48,8 @@
 | `lane.mode` | `none`, `worktree` | разрешён ли параллельный lane; `branch` — deprecated alias для `worktree` |
 | `lane.path` | POSIX-путь | где создавать worktree; по умолчанию `.slim/worktrees` |
 | `lane.branch` | шаблон с `{slug}` | имя ветки; проект может переопределить |
-| `docs.profile` | `none`, `draft`, `release` | когда разрешены stable docs |
-| `docs.roots` | список путей | где живёт публикуемая документация |
+| `docs.profile` | `none`, `draft`, `release` | `none` — docs не обязательны; `draft` — ранняя стадия с тем же enforcement; `release` — непустой root и хотя бы одна stable-страница |
+| `docs.roots` | список POSIX-путей | по умолчанию `["docs"]`; `documentation` можно добавить явно — это **не** GOV-2 |
 | `freshness.model` | `hybrid`, `scope`, `head` | как проверяется свежесть evidence: hybrid ancestry (default kit), live `scope_sha256` (например `optflow-seg`), legacy HEAD |
 | `retention.default` | `task`, `standing` | можно ли агенту архивировать DONE-контракт |
 
@@ -68,6 +68,21 @@ lane делает worktrees skill; `spec-status` ничего не создаё�
 `mode: none`, skill отказывает в новом lane без явного решения человека.
 Правила `optflow-seg`/владельца проекта читаются раньше этого блока; kit не
 устанавливается и не редактирует `optflow-seg`.
+
+`docs` — **lazy** policy: отсутствие блока означает `profile: none`,
+`roots: ["docs"]`. `profile: none|draft|release`: `none` не требует docs;
+`draft` — та же проверка с явной ранней стадией; `release` требует
+существующий непустой root и хотя бы одну `stable`-страницу. `docs.roots` —
+safe relative POSIX paths; `docs/**` остаётся единственной GOV-2
+(human-only) зоной, `documentation/**` можно добавить явно — это рабочие
+документы, **не** GOV-2. `docs_policy` валидирует lazy: `docs-fresh` вызывает
+strict и падает с exit 2 на invalid; `docs-lint` policy не читает и docs не
+требует. Stable-страница несёт leading `doc-meta` с `status: stable` и
+`spec_sha256` исходной спеки; `docs-fresh` read-only проверяет hash, но
+**не** является гейтом и не удостоверяет DONE. `docs-lint` проверяет только
+контракты и не требует docs-каталогов; отсутствие ADR-ссылки — WARNING,
+отсутствующий упомянутый файл — ERROR. `docs/**` правит человек;
+`spec-new --docs` — только scaffold нового проекта по явному запросу.
 
 ## Правила конфликта
 

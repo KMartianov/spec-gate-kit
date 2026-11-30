@@ -10,7 +10,7 @@
 
 | Slug | Состояние | Назначение |
 |---|---|---|
-| `docs-lifecycle-p0` | `draft` (ожидает human approve; @council approve 2026-11-30) | docs.profile lazy, contract-only docs-lint, docs-free spec-new, docs-fresh + doc-meta |
+| `docs-lifecycle-p0` | `approved` (2026-11-30; реализация 0.8.0) | docs.profile lazy, contract-only docs-lint, docs-free spec-new, docs-fresh + doc-meta |
 
 ## Очередь
 

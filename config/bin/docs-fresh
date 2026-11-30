@@ -1,0 +1,612 @@
+#!/usr/bin/env python3
+"""Check the maturity and freshness of a project's documentation (read-only).
+
+Usage:
+    docs-fresh [<path-inside-project>] [--json] [--quiet] [--help]
+
+``docs-fresh`` is a release/check tool, not a gate.  It never writes, never
+touches the network and never reads outside the project root; it answers one
+question per page: *is this page pinned to the spec bytes it claims, and does
+the declared docs profile accept it?*
+
+The project root is the nearest ancestor containing ``.slim/spec`` (the walk
+stops at a ``.git`` boundary, ``$HOME`` and ``/``).  The policy comes from
+``ARCH.md`` ``kit-policy.docs`` through ``spec_scope.docs_policy(strict=True)``:
+an invalid policy is exit 2 with one clean message, never a silent empty scan.
+Absent policy means ``{"profile": "none", "roots": ["docs"]}``.
+
+Roots are scanned with ``os.walk(followlinks=False)`` for ``*.md`` files.  Every
+root and every page is resolved and must stay under the project root (a symlink
+escaping it is exit 2 -- the tool must not read outside the project).  Relative
+to each root, ``adr/**`` (the decision log) and the top-level ``README.md``
+(index) are skipped, as is any path component named ``_archive``, ``archive``,
+``.git``, ``node_modules`` or ``__pycache__``.
+
+Page metadata is the **leading** ``doc-meta`` fenced block (JSON):
+
+    ```doc-meta
+    {"status": "stable",
+     "sources": [{"spec": "audit-chain-p0", "spec_sha256": "<64 lowercase hex>"}]}
+    ```
+
+It is metadata only when it is the first fenced block and opens before the
+first Markdown heading.  A later ``doc-meta`` block is prose/example and is
+ignored, so this page may document the schema after its title.  Two ``doc-meta``
+blocks before the first heading are ambiguous and are an ERROR.  ``status`` is
+``draft``, ``stable`` or ``deprecated``; a missing/invalid status inside the
+leading metadata fence is an ERROR.
+
+``stable`` means "pinned to these spec bytes" (not a DONE re-certification):
+``sources`` must be non-empty, every ``spec`` must match
+``[A-Za-z0-9][A-Za-z0-9._-]*`` and resolve to ``.slim/spec/<slug>.md`` or
+``.slim/spec/archive/<slug>.md``, and every ``spec_sha256`` must be exactly 64
+lowercase hex equal to the current bytes.  ``draft``/``deprecated`` are not
+freshness-checked.  A page without leading metadata is ``unversioned``.
+
+Profile severity: ``none``/``draft`` report ``unversioned`` as a WARNING;
+``release`` reports it as an ERROR, reports a ``draft`` page as WARNING
+``doc-draft``, requires every declared root to exist and hold at least one
+Markdown page (ERROR ``release-root``) and at least one stable page (ERROR
+``release-stable``).  ``deprecated`` pages are reported but are never required.
+
+JSON (one object):
+
+    {"root": "<abs>", "profile": "none|draft|release|invalid",
+     "roots": [{"path": "docs", "exists": true}],
+     "pages": [{"path": "docs/guides/x.md", "status": "stable|null",
+                "result": "ok|stale|unversioned|draft|deprecated|invalid"}],
+     "errors": [{"file": ..., "check": ..., "message": ...}],
+     "warnings": [{"file": ..., "check": ..., "message": ...}]}
+
+``--quiet`` suppresses warnings/info (human) or empties the ``warnings`` array
+(JSON) while keeping errors and the summary.  Exit codes: 0 clean or
+warnings-only, 1 any documentation ERROR, 2 policy/usage/read error.
+``sys.dont_write_bytecode`` keeps the invocation free of ``__pycache__``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # stay strictly read-only (no __pycache__)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import spec_scope  # noqa: E402  (shared governance semantics)
+
+HOME = Path(os.path.expanduser("~"))
+SPEC_REL = spec_scope.SPEC_REL
+ARCHIVE_REL = spec_scope.ARCHIVE_REL
+
+USAGE = """Usage:
+    docs-fresh [<path-inside-project>] [--json] [--quiet] [--help]
+
+With no argument the current directory is used. Checks the documentation of the
+enclosing gated project against ARCH.md ``kit-policy.docs``: leading
+``doc-meta`` status, stable pages pinned to source-spec bytes, and the
+``none|draft|release`` requirements. Read-only; exit 1 on any documentation
+ERROR, exit 2 on an invalid policy, bad usage or unreadable file.
+
+  --json    print one JSON object (root/profile/roots/pages/errors/warnings)
+  --quiet   suppress warnings and the info line; errors are still printed
+"""
+
+#: Info string of the page metadata fence (namespaced; not a schema example).
+DOC_META_INFO = "doc-meta"
+
+#: Closed set of page statuses.
+DOC_STATUSES = ("draft", "stable", "deprecated")
+
+#: A source spec slug: one safe path component, resolved under ``.slim/spec``.
+SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+#: A pinned hash is exactly 64 lowercase hex characters.
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+#: Path components never scanned, relative to every docs root.
+SKIP_COMPONENTS = frozenset({"_archive", "archive", ".git", "node_modules", "__pycache__"})
+
+#: Top-level entries skipped relative to each docs root (decision log / index).
+SKIP_TOP_DIR = "adr"
+SKIP_TOP_FILE = "README.md"
+
+# Fence/heading rules mirror ``spec_scope.parse_fences`` and Markdown: an
+# opener is ```/~~~ (3+), a closer is the same character at least as long; a
+# heading is ATX (# .. ######) or a setext underline under a paragraph line.
+_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*(.*)$")
+_FENCE_CLOSE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*$")
+_ATX_RE = re.compile(r"^[ \t]{0,3}#{1,6}(?:[ \t]|$)")
+_SETEXT_RE = re.compile(r"^[ \t]{0,3}(?:=+|-+)[ \t]*$")
+_LIST_RE = re.compile(r"^[ \t]{0,3}(?:[-*+]|\d+[.)])[ \t]+")
+_QUOTE_RE = re.compile(r"^[ \t]{0,3}>")
+
+
+class ReadError(Exception):
+    """A file or directory could not be read; the CLI exits 2."""
+
+
+def die(message: str, code: int = 2) -> None:
+    print(f"docs-fresh: error: {message}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def issue(path: str, check: str, message: str) -> dict[str, str]:
+    """One report row: a project-relative file, a stable check id, a message."""
+    return {"file": path, "check": check, "message": message}
+
+
+# ---------------------------------------------------------------------------
+# Leading ``doc-meta`` fence
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Block:
+    """One fenced block: exact info string, 1-based opener line, body text."""
+
+    info: str
+    line: int
+    body: str
+
+
+def _is_heading(lines: list[str], index: int, previous: str, previous_is_fence: bool) -> bool:
+    """True when ``lines[index]`` is the first line of a Markdown heading.
+
+    ATX headings are exact.  A setext underline only counts under a non-blank
+    paragraph line (not a list item, block quote, heading, indented code or a
+    closing fence), so a thematic break after a blank line does not end the
+    leading region.  YAML front matter is not special-cased: the closing
+    ``---`` after a non-blank line is a setext heading under CommonMark too.
+    """
+    line = lines[index]
+    if _ATX_RE.match(line):
+        return True
+    if not _SETEXT_RE.match(line):
+        return False
+    if index == 0 or previous_is_fence or not previous.strip():
+        return False
+    if _ATX_RE.match(previous) or _LIST_RE.match(previous) or _QUOTE_RE.match(previous):
+        return False
+    return len(previous) - len(previous.lstrip(" ")) < 4
+
+
+def _leading_region(text: str) -> tuple[list[Block], int | None]:
+    """Fenced blocks opening before the first heading, and the heading's line.
+
+    Every fenced block counts (including one with an empty info string), in
+    document order; an unclosed opener runs to EOF, like ``parse_fences``.
+    """
+    lines = text.splitlines()
+    blocks: list[Block] = []
+    index = 0
+    previous = ""
+    previous_is_fence = False
+    while index < len(lines):
+        line = lines[index]
+        opener = _FENCE_OPEN_RE.match(line)
+        if opener:
+            fence = opener.group(1)
+            info = opener.group(2).strip()
+            body: list[str] = []
+            cursor = index + 1
+            closed = False
+            while cursor < len(lines):
+                closer = _FENCE_CLOSE_RE.match(lines[cursor])
+                if closer and closer.group(1)[0] == fence[0] and len(closer.group(1)) >= len(fence):
+                    closed = True
+                    break
+                body.append(lines[cursor])
+                cursor += 1
+            blocks.append(Block(info, index + 1, "\n".join(body)))
+            index = cursor + 1 if closed else cursor
+            previous = lines[index - 1] if index > 0 else ""
+            previous_is_fence = True
+            continue
+        if _is_heading(lines, index, previous, previous_is_fence):
+            return blocks, index + 1
+        previous = line
+        previous_is_fence = False
+        index += 1
+    return blocks, None
+
+
+def _leading_meta(text: str) -> tuple[str | None, str | None]:
+    """(body, error) of the leading ``doc-meta`` metadata fence.
+
+    Metadata is the first fenced block and opens before the first heading.
+    One later block is an example and is ignored; two ``doc-meta`` blocks
+    before the first heading are ambiguous (ERROR).
+    """
+    blocks, _heading = _leading_region(text)
+    metas = [block for block in blocks if block.info == DOC_META_INFO]
+    if not metas:
+        return None, None
+    if len(metas) > 1:
+        lines = ", ".join(str(block.line) for block in metas)
+        return None, (
+            f"{len(metas)} 'doc-meta' blocks before the first heading (lines {lines}); "
+            "metadata must be a single leading block"
+        )
+    meta = metas[0]
+    if blocks[0] is not meta:
+        # Not the first fenced block: prose/an example, not metadata.
+        return None, None
+    return meta.body, None
+
+
+def _parse_meta(body: str) -> tuple[dict | None, str | None]:
+    """Parse a ``doc-meta`` body: (metadata, error)."""
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError as exc:
+        return None, f"invalid 'doc-meta' JSON at line {exc.lineno} column {exc.colno}: {exc.msg}"
+    if not isinstance(data, dict):
+        return None, f"'doc-meta' body must be a JSON object, got {type(data).__name__}"
+    if "status" not in data:
+        return None, "'doc-meta' has no 'status' (expected draft|stable|deprecated)"
+    status = data["status"]
+    if not isinstance(status, str):
+        return None, f"'doc-meta.status' must be a string, got {type(status).__name__}"
+    if status not in DOC_STATUSES:
+        return None, f"'doc-meta.status' must be one of {list(DOC_STATUSES)}, got {status!r}"
+    return data, None
+
+
+# ---------------------------------------------------------------------------
+# Pages
+# ---------------------------------------------------------------------------
+
+
+def _check_sources(root: Path, rel: str, sources: object) -> tuple[str, list[dict[str, str]]]:
+    """Validate a stable page's ``sources``; return (result, errors).
+
+    A structurally invalid source (wrong type, bad slug/hash shape) is
+    ``doc-invalid``; a missing spec or a mismatching hash is ``doc-stale``.
+    """
+    errors: list[dict[str, str]] = []
+    if sources is None:
+        return "stale", [
+            issue(
+                rel,
+                "doc-stale",
+                "stable page has no 'sources'; pin at least one spec + spec_sha256",
+            )
+        ]
+    if not isinstance(sources, list):
+        return "invalid", [
+            issue(rel, "doc-invalid", f"'sources' must be a list, got {type(sources).__name__}")
+        ]
+    if not sources:
+        return "stale", [
+            issue(rel, "doc-stale", "stable page has an empty 'sources' list")
+        ]
+
+    result = "ok"
+    for position, source in enumerate(sources, 1):
+        label = f"sources[{position}]"
+        if not isinstance(source, dict):
+            errors.append(issue(rel, "doc-invalid", f"{label} must be a JSON object"))
+            result = "invalid"
+            continue
+        slug = source.get("spec")
+        digest = source.get("spec_sha256")
+        if not isinstance(slug, str) or SLUG_RE.fullmatch(slug) is None:
+            errors.append(
+                issue(
+                    rel,
+                    "doc-invalid",
+                    f"{label}.spec must match [A-Za-z0-9][A-Za-z0-9._-]*, got {slug!r}",
+                )
+            )
+            result = "invalid"
+            continue
+        if not isinstance(digest, str) or SHA256_RE.fullmatch(digest) is None:
+            errors.append(
+                issue(
+                    rel,
+                    "doc-invalid",
+                    f"{label}.spec_sha256 must be 64 lowercase hex, got {digest!r}",
+                )
+            )
+            result = "invalid"
+            continue
+        spec_path = root / SPEC_REL / f"{slug}.md"
+        if not spec_path.is_file():
+            spec_path = root / ARCHIVE_REL / f"{slug}.md"
+        if not spec_path.is_file():
+            errors.append(
+                issue(
+                    rel,
+                    "doc-stale",
+                    f"{label}: source spec not found: .slim/spec/{slug}.md "
+                    f"(or .slim/spec/archive/{slug}.md)",
+                )
+            )
+            if result != "invalid":
+                result = "stale"
+            continue
+        try:
+            current = hashlib.sha256(spec_path.read_bytes()).hexdigest()
+        except OSError as exc:
+            raise ReadError(
+                f"cannot read source spec {spec_scope.spec_rel(root, spec_path)}: {exc}"
+            ) from exc
+        if current != digest:
+            errors.append(
+                issue(
+                    rel,
+                    "doc-stale",
+                    f"{label}: spec_sha256 is stale for {spec_scope.spec_rel(root, spec_path)}: "
+                    f"pinned {digest}, current {current}",
+                )
+            )
+            if result != "invalid":
+                result = "stale"
+    return result, errors
+
+
+def evaluate_page(
+    root: Path, rel: str, text: str, profile: str
+) -> tuple[dict[str, object], list[dict[str, str]], list[dict[str, str]]]:
+    """Evaluate one page: (JSON row, errors, warnings)."""
+    errors: list[dict[str, str]] = []
+    warnings: list[dict[str, str]] = []
+    body, fence_error = _leading_meta(text)
+    if fence_error is not None:
+        errors.append(issue(rel, "doc-invalid", fence_error))
+        return {"path": rel, "status": None, "result": "invalid"}, errors, warnings
+    if body is None:
+        if profile == "release":
+            errors.append(
+                issue(
+                    rel,
+                    "doc-unversioned",
+                    "page has no leading doc-meta block; release documentation must be versioned",
+                )
+            )
+        else:
+            warnings.append(
+                issue(rel, "doc-unversioned", "page has no leading doc-meta block")
+            )
+        return {"path": rel, "status": None, "result": "unversioned"}, errors, warnings
+
+    meta, meta_error = _parse_meta(body)
+    if meta is None:
+        errors.append(issue(rel, "doc-invalid", meta_error))
+        return {"path": rel, "status": None, "result": "invalid"}, errors, warnings
+
+    status = meta["status"]
+    if status == "stable":
+        result, source_errors = _check_sources(root, rel, meta.get("sources"))
+        errors.extend(source_errors)
+    else:
+        # draft/deprecated: no freshness or hash check (still reported).
+        result = status
+        if profile == "release" and status == "draft":
+            warnings.append(issue(rel, "doc-draft", "draft page is not release-ready"))
+    return {"path": rel, "status": status, "result": result}, errors, warnings
+
+
+# ---------------------------------------------------------------------------
+# Scan
+# ---------------------------------------------------------------------------
+
+
+def _raise_oserror(error: OSError) -> None:
+    """``os.walk`` error hook: never skip an unreadable directory silently."""
+    raise error
+
+
+def _skip_page(rel_page: Path) -> bool:
+    """Skip ``adr/**``, the top-level ``README.md`` and archive/cache dirs."""
+    if rel_page.as_posix() == SKIP_TOP_FILE:
+        return True
+    parts = rel_page.parts
+    if parts and parts[0] == SKIP_TOP_DIR:
+        return True
+    return any(part in SKIP_COMPONENTS for part in parts[:-1])
+
+
+def _read_text(path: Path, display: str) -> str:
+    try:
+        return path.read_text(encoding="utf-8").lstrip("\ufeff")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ReadError(f"cannot read {display}: {exc}") from exc
+
+
+def _scan_root(
+    root: Path,
+    base: Path,
+    profile: str,
+    pages: list[dict[str, object]],
+    errors: list[dict[str, str]],
+    warnings: list[dict[str, str]],
+) -> int:
+    """Scan one existing docs root; return how many Markdown files it holds."""
+    total = 0
+    for dirpath, dirnames, filenames in os.walk(
+        base, followlinks=False, onerror=_raise_oserror
+    ):
+        current = Path(dirpath)
+        rel_dir = current.relative_to(base)
+        if rel_dir == Path("."):
+            dirnames[:] = sorted(
+                name
+                for name in dirnames
+                if name not in SKIP_COMPONENTS and name != SKIP_TOP_DIR
+            )
+        else:
+            dirnames[:] = sorted(name for name in dirnames if name not in SKIP_COMPONENTS)
+        for name in sorted(filenames):
+            if not name.endswith(".md"):
+                continue
+            page = current / name
+            if not page.is_file():
+                continue  # dangling symlink / not a regular file
+            total += 1
+            rel_page = page.relative_to(base)
+            if _skip_page(rel_page):
+                continue
+            display = page.relative_to(root).as_posix()
+            resolved = page.resolve()
+            if resolved != root and root not in resolved.parents:
+                raise ReadError(
+                    f"docs page {display!r} resolves outside the project root: {resolved}"
+                )
+            row, page_errors, page_warnings = evaluate_page(
+                root, display, _read_text(page, display), profile
+            )
+            pages.append(row)
+            errors.extend(page_errors)
+            warnings.extend(page_warnings)
+    return total
+
+
+def scan(root: Path, policy: dict[str, object]) -> dict[str, object]:
+    """Build the report: root, profile, roots, pages, errors, warnings."""
+    root = root.resolve()
+    profile = str(policy["profile"])
+    roots: list[dict[str, object]] = []
+    pages: list[dict[str, object]] = []
+    errors: list[dict[str, str]] = []
+    warnings: list[dict[str, str]] = []
+    totals: list[int] = []
+
+    for raw in policy["roots"]:
+        rel = str(raw)
+        base = root / rel
+        exists = base.is_dir()
+        roots.append({"path": rel, "exists": exists})
+        total = 0
+        if exists:
+            resolved = base.resolve()
+            if resolved != root and root not in resolved.parents:
+                raise ReadError(
+                    f"docs root {rel!r} resolves outside the project root: {resolved}"
+                )
+            total = _scan_root(root, base, profile, pages, errors, warnings)
+        totals.append(total)
+
+    if profile == "release":
+        for entry, total in zip(roots, totals, strict=True):
+            if not entry["exists"]:
+                errors.append(
+                    issue(str(entry["path"]), "release-root", "docs root is missing")
+                )
+            elif total == 0:
+                errors.append(
+                    issue(
+                        str(entry["path"]),
+                        "release-root",
+                        "docs root has no Markdown pages",
+                    )
+                )
+        if not any(page["result"] == "ok" for page in pages):
+            where = str(roots[0]["path"]) if roots else "docs"
+            errors.append(
+                issue(
+                    where,
+                    "release-stable",
+                    "release requires at least one stable page pinned to spec bytes "
+                    "(leading doc-meta with status: stable and matching sources)",
+                )
+            )
+
+    return {
+        "root": str(root),
+        "profile": profile,
+        "roots": roots,
+        "pages": pages,
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def resolve_target(arg: str | None) -> Path:
+    if arg is None:
+        return Path.cwd().resolve()
+    target = Path(arg).expanduser()
+    if not target.is_absolute():
+        target = Path.cwd() / target
+    target = target.resolve()
+    if not target.exists():
+        die(f"path not found: {target}")
+    return target
+
+
+def emit(report: dict[str, object], as_json: bool, quiet: bool) -> int:
+    """Print the report and return the exit code (0 clean, 1 doc errors)."""
+    errors = report["errors"]
+    warnings = [] if quiet else report["warnings"]
+    if as_json:
+        payload = {**report, "warnings": warnings}
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 1 if errors else 0
+    if quiet and not errors:
+        return 0
+    if not quiet:
+        print(
+            f"docs-fresh: root={report['root']} profile={report['profile']} "
+            f"roots={len(report['roots'])} pages={len(report['pages'])} "
+            f"errors={len(report['errors'])} warnings={len(report['warnings'])}"
+        )
+    for err in errors:
+        print(f"ERROR: {err['file']}: [{err['check']}] {err['message']}")
+    for warn in warnings:
+        print(f"WARN: {warn['file']}: [{warn['check']}] {warn['message']}")
+    return 1 if errors else 0
+
+
+def main(argv: list[str]) -> int:
+    args = argv[1:]
+    if any(arg in ("-h", "--help") for arg in args):
+        print(USAGE, end="")
+        return 0
+
+    as_json = False
+    quiet = False
+    path_arg: str | None = None
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "--json":
+            as_json = True
+        elif arg == "--quiet":
+            quiet = True
+        elif arg.startswith("-") and arg != "-":
+            die(f"unknown option: {arg}")
+        elif path_arg is None:
+            path_arg = arg
+        else:
+            die(f"unexpected argument: {arg}")
+        index += 1
+
+    target = resolve_target(path_arg)
+    root = spec_scope.find_root(target)
+    if root is None:
+        die(f"no project root containing {SPEC_REL} at or above {target}")
+    root = root.resolve()
+
+    try:
+        policy = spec_scope.docs_policy(root, strict=True)
+    except spec_scope.PolicyError as exc:
+        die(str(exc))
+
+    try:
+        report = scan(root, policy)
+    except (ReadError, OSError) as exc:
+        die(str(exc))
+    return emit(report, as_json, quiet)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

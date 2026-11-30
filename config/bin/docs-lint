@@ -1,30 +1,43 @@
 #!/usr/bin/env python3
-"""Lint the Diátaxis/ADR documentation framework of a gated project.
+"""Lint the contracts of a gated project (status, ADR, docs paths, fences).
 
 Usage:
     docs-lint [<path-inside-project>] [--spec <slug|path>] [--json] [--quiet]
+
+``docs-lint`` is contract-only and read-only.  It never requires a docs tree,
+a Diátaxis quadrant or an ADR to exist, and it never reads the project's
+``docs`` policy: documentation is optional, a contract is not.
 
 Classification (GOV-7) drives which checks apply to each ``*.md`` file directly
 in ``.slim/spec/`` (non-recursive; ``archive/**`` is an inactive zone and is
 never linted, GOV-6):
 
 * contract (any declared status token outside ``roadmap``/``index``):
-  the status line must exist, at least one concrete ``docs/adr/NNNN-*.md`` ADR
-  must be referenced and exist, every ``docs/...`` path must resolve, a missing
-  machine-readable ``dod`` fenced block is a WARNING (``bin/dod-run`` cannot
-  record evidence), and the machine-readable ``scope`` fence is validated: a
-  missing fence or an empty ``allow``/missing key/unknown key is a WARNING,
-  while broken JSON, wrong types or unsafe patterns (absolute, ``~``, ``\\``,
-  ``..``, empty) are an ERROR because the gate then grants no mandate.
+  the status line must exist; a *missing* concrete ``docs/adr/NNNN-*.md`` ADR
+  reference is a WARNING (``adr-reference``: the decision log is optional),
+  while a *referenced* ADR file that does not exist is an ERROR; every
+  file-like ``docs/...`` reference must resolve (ERROR ``docs-path`` when it
+  does not); a missing machine-readable ``dod`` fenced block is a WARNING
+  (``bin/dod-run`` cannot record evidence); and the machine-readable ``scope``
+  fence is validated: a missing fence or an empty ``allow``/missing key/unknown
+  key is a WARNING, while broken JSON, wrong types or unsafe patterns
+  (absolute, ``~``, ``\\``, ``..``, empty) are an ERROR because the gate then
+  grants no mandate.
 * index (``roadmap``/``index`` token): NOT a contract — no contract checks, and
   a ``scope`` fence on it is reported as WARNING ``scope-ignored``.
 * undeclared (no status line at all): exactly one ERROR, the missing status
   line; contract checks do not apply (fail-closed).
 
-The five Diátaxis/ADR directories must exist; a quadrant holding nothing but its
-own ``README.md`` is a warning. The project root is the nearest ancestor
-containing ``.slim/spec`` (the walk stops at a ``.git`` boundary, ``$HOME`` and
-``/``). Exit 1 if any ERROR is found, else 0.
+A ``docs/...`` token counts as a *file-like* reference only when it carries a
+file extension and contains no whitespace, ``<``, ``>``, ``*``, ``{`` or ``}``.
+Placeholders and planned paths — ``docs/adr/NNNN-<title>.md``,
+``docs/reference/*.md``, ``docs/{a,b}/x.md``, a bare ``docs/reference/`` or
+``docs/**`` — are ignored, never an ERROR.  A referenced ADR is reported once,
+as ``adr-reference``, not again as a generic ``docs-path``.
+
+The project root is the nearest ancestor containing ``.slim/spec`` (the walk
+stops at a ``.git`` boundary, ``$HOME`` and ``/``).  Exit 1 if any ERROR is
+found, else 0.
 
 Duplicate ``dod`` check ids are an ERROR: ``bin/dod-run`` writes evidence flat to
 ``<root>/verify/<id>.json`` with no per-spec namespace, so an id may belong to
@@ -51,33 +64,21 @@ SPEC_REL = spec_scope.SPEC_REL
 USAGE = """Usage:
     docs-lint [<path-inside-project>] [--spec <slug|path>] [--json] [--quiet] [--help]
 
-With no argument the current directory is used. Lints the Diátaxis/ADR
-documentation framework of the enclosing gated project. Exit 1 on any ERROR.
+With no argument the current directory is used. Lints the contracts of the
+enclosing gated project (status line, ADR reference, file-like docs paths, the
+dod fence and the scope fence). No docs tree is required: documentation is
+optional, a contract is not. Exit 1 on any ERROR.
 
   --spec <slug|path>  lint exactly one contract and report only the duplicate
-                      ``dod`` check ids that involve it. A bare slug resolves
+                      dod check ids that involve it. A bare slug resolves
                       against <root>/.slim/spec/<slug>[.md], then as a path.
 """
 
-DIATAXIS_DIRS = (
-    "docs/tutorials",
-    "docs/how-to",
-    "docs/reference",
-    "docs/explanation",
-    "docs/adr",
-)
-# Only the four Diátaxis quadrants are "empty quadrant" warnings; docs/adr is a
-# numbered decision log, not a quadrant.
-DIATAXIS_QUADRANTS = (
-    "docs/tutorials",
-    "docs/how-to",
-    "docs/reference",
-    "docs/explanation",
-)
-
+# A docs reference is checked only when it is file-like: an extension and no
+# whitespace/placeholder magic (``< > * { }``).  A trailing punctuation mark is
+# not consumed because the match must end in an alphanumeric extension.
 ADR_REF_RE = re.compile(r"docs/adr/\d+-[A-Za-z0-9._\-]+\.md")
-DOCS_REF_RE = re.compile(r"(?<![\w/])docs/[A-Za-z0-9._/\-]+")
-TRAILING = "/.,;:)]}`'\""
+DOCS_REF_RE = re.compile(r"(?<![\w/])docs/[A-Za-z0-9._/\-]*\.[A-Za-z0-9]+")
 
 
 def die(message: str, code: int = 1) -> None:
@@ -304,14 +305,15 @@ def lint_spec(root: Path, spec: Path, errors: list[dict], warnings: list[dict]) 
             }
         )
 
-    # 2. At least one concrete ADR reference, and every referenced ADR must exist.
+    # 2. The decision log is optional: a missing concrete ADR reference is a
+    # WARNING; a reference that points nowhere is an ERROR.
     adr_refs = unique(ADR_REF_RE.findall(text))
     if not adr_refs:
-        errors.append(
+        warnings.append(
             {
                 "file": rel,
                 "check": "adr-reference",
-                "message": "no concrete docs/adr/<NNNN>-*.md reference",
+                "message": "no concrete docs/adr/<NNNN>-*.md reference (the decision log is optional)",
             }
         )
     for ref in adr_refs:
@@ -324,9 +326,13 @@ def lint_spec(root: Path, spec: Path, errors: list[dict], warnings: list[dict]) 
                 }
             )
 
-    # 3. Every docs/... relative path a spec mentions must exist on disk.
-    for ref in unique(m.rstrip(TRAILING) for m in DOCS_REF_RE.findall(text)):
-        if ref and not (root / ref).exists():
+    # 3. Every file-like docs/... reference must exist on disk. Placeholders
+    # and planned paths never match DOCS_REF_RE; a broken ADR is already an
+    # ``adr-reference`` ERROR above, so it is not reported twice.
+    for ref in unique(DOCS_REF_RE.findall(text)):
+        if ADR_REF_RE.fullmatch(ref):
+            continue
+        if not (root / ref).exists():
             errors.append(
                 {
                     "file": rel,
@@ -355,31 +361,6 @@ def lint_spec(root: Path, spec: Path, errors: list[dict], warnings: list[dict]) 
             warnings.append({"file": rel, "check": "scope", "message": message})
 
 
-def lint_dirs(root: Path, errors: list[dict], warnings: list[dict]) -> None:
-    # 4. All five framework directories must exist.
-    for rel in DIATAXIS_DIRS:
-        if not (root / rel).is_dir():
-            errors.append(
-                {
-                    "file": rel,
-                    "check": "diataxis-dirs",
-                    "message": f"missing required directory: {rel}",
-                }
-            )
-    for rel in DIATAXIS_QUADRANTS:
-        directory = root / rel
-        if directory.is_dir():
-            entries = list(directory.iterdir())
-            if entries and all(entry.name == "README.md" for entry in entries):
-                warnings.append(
-                    {
-                        "file": rel,
-                        "check": "diataxis-dirs",
-                        "message": f"{rel} contains nothing but README.md",
-                    }
-                )
-
-
 def lint(root: Path) -> tuple[list[dict], list[dict]]:
     errors: list[dict] = []
     warnings: list[dict] = []
@@ -397,7 +378,6 @@ def lint(root: Path) -> tuple[list[dict], list[dict]]:
             lint_spec(root, spec, errors, warnings)
     # Project-wide: no two contracts may share (or repeat) a dod check id.
     errors.extend(duplicate_dod_errors(root))
-    lint_dirs(root, errors, warnings)
     return errors, warnings
 
 

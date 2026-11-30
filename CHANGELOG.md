@@ -5,6 +5,56 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/);
 версионирование — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.8.0] — 2026-11-30
+
+Docs-lifecycle release: documentation is optional until a project opts in, the
+contract lint no longer requires a Diátaxis tree, and a new read-only
+`docs-fresh` checks page metadata against pinned spec bytes. Gate, freshness,
+approval and supply/worktree schemas are unchanged.
+
+### Added
+- **Lazy docs policy:** `ARCH.md` `kit-policy.docs` via `docs_policy`:
+  `profile: none|draft|release`, `roots: ["docs"]` default; `docs/**` stays the
+  only GOV-2 human-only zone, `documentation/**` is explicit opt-in and
+  non-GOV2; invalid policy is `profile: invalid` (loose) or `PolicyError`
+  (the internal strict reader used by `docs-fresh`, which exits 2).
+- **`docs-fresh`:** read-only `doc-meta` checker; leading metadata fence only;
+  `stable` pages pin `sources` (spec slug + 64-hex `spec_sha256`) to current
+  active/archive bytes; `draft`/`deprecated` are not hash-checked; unversioned
+  WARNING under `none|draft` and ERROR under `release`; `doc-draft` warnings;
+  `release-root`/`release-stable` errors; JSON/quiet/exit 0/1/2; no writes.
+- **`docs-lint` contract-only mode:** no required Diátaxis directories or empty
+  quadrant warnings; missing concrete ADR reference is WARNING; a referenced
+  missing ADR or file-like `docs/...` path is ERROR; placeholders/planned paths
+  are ignored; the docs policy is not read.
+- **`spec-new` docs-free default:** no `docs/**`; `--docs` explicitly scaffolds a
+  new project's docs index, ADR template + concrete ADR, and four Diátaxis
+  READMEs with a leading `doc-meta {"status":"draft"}` before the heading.
+- **Docs timing/policy:** `ARCH.md` docs table updated; `docs/**` remains
+  human-only, `documentation/**` non-GOV2; agents draft under `.slim/drafts`,
+  humans write stable docs after release; ADRs are decision records.
+
+### Changed
+- `docs-lint` no longer requires docs directories and reports ADR absence as a
+  warning; `spec-new` no longer emits docs by default.
+- `docs/**` remains tool-immutable; only the explicit new-project `spec-new
+  --docs` scaffold writes it (never an existing tree).
+- `VERSION`/README/AGENTS/orchestrator/CHANGELOG are `0.8.0`; the manifest is
+  expected to be rebuilt after the shipped docs-fresh addition.
+
+### Deferred
+- **`docs-fresh` consumer** — not wired into the gate, CI, or a mandatory DoD;
+  projects with `docs.profile=release` are its first manual consumers.
+- **ADR rendering/content** — `docs-lint` checks referenced-file existence only;
+  ADR body/template rendering is not checked.
+- **Stable docs are human-authored** — no generation from a spec; `stable` means
+  pinned bytes, not DONE certification.
+- **`docs-lint` policy blindness** — it never reads `docs_policy`; release
+  expectations stay in `docs-fresh`.
+- Existing lane/supply debt (namespaced evidence, cross-lane id merge,
+  removed-lane legacy, file↔dir, lockfile, Napalm, `--empty-trash`, concurrency,
+  case-insensitive paths) remains in `DEBT.md`.
+
 ## [0.7.0] — 2026-11-30
 
 Worktree-lanes release: approvals become repository-scoped and content-addressed,

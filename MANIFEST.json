@@ -7,10 +7,17 @@
       "source": "config/bin/audit-verify",
       "type": "file"
     },
+    "bin/docs-fresh": {
+      "mode": "0755",
+      "pack": "core",
+      "sha256": "52685710d0a1e973dad3a5f2f2e911e70792cef28d911c2a41b22c15dc587512",
+      "source": "config/bin/docs-fresh",
+      "type": "file"
+    },
     "bin/docs-lint": {
       "mode": "0755",
       "pack": "core",
-      "sha256": "e3f406b9dbe3996c68bbcaf7ece6548b84ac3f23e5795b39489f5f27915ff5a6",
+      "sha256": "0322fb9af2e7645ca95188f958c97248176c5197139d9c320361679c38d8f35d",
       "source": "config/bin/docs-lint",
       "type": "file"
     },
@@ -45,7 +52,7 @@
     "bin/spec-new": {
       "mode": "0755",
       "pack": "core",
-      "sha256": "4d7c940ef1cb3b6ae2074615619bfe00a1f18e5aa8bc2070dcac9ea6645f21d9",
+      "sha256": "138464da7ebdd006dac52b648ddf5cf89bba2f31f3d2b8f772599f3a7da706b7",
       "source": "config/bin/spec-new",
       "type": "file"
     },
@@ -80,7 +87,7 @@
     "bin/spec_scope.py": {
       "mode": "0755",
       "pack": "core",
-      "sha256": "c41c74e926c1b7b0f68be8c3fdd09a91cadcbba49e9e6407d557609bd310126b",
+      "sha256": "a2a6f72d71f5c8b8e5877b95879ff077510466cb02296c7d47ff7a0f4b4e0679",
       "source": "config/bin/spec_scope.py",
       "type": "file"
     },
@@ -164,7 +171,7 @@
     "oh-my-opencode-slim/orchestrator_append.md": {
       "mode": "0644",
       "pack": "agents",
-      "sha256": "66c9c79363bd3da17a0c0c4052f108d09f4c875ba60fbc3562d6ee1c9314babf",
+      "sha256": "f87afda31bd51a6fc0b3c851bb294b3253a6a4ce0287d57a7570d431d6dd2559",
       "source": "config/oh-my-opencode-slim/orchestrator_append.md",
       "type": "file"
     },
@@ -353,7 +360,7 @@
     "templates/ARCH.md": {
       "mode": "0644",
       "pack": "core",
-      "sha256": "f6c6d76990fc16d2d83a50c7206d6ee442044664088c36f884b9a5beb1071083",
+      "sha256": "f5a2376c575ca12fc0595dbcdac4dd7c0195c4ca4fc83ef7e37d79ef2d44c6d1",
       "source": "config/templates/ARCH.md",
       "type": "file"
     },
@@ -367,7 +374,7 @@
     "templates/spec-template.md": {
       "mode": "0644",
       "pack": "core",
-      "sha256": "a903f8632a1f532dc3ae58adb113ea7625ea2162f2bc3e6358a287ff7dca3211",
+      "sha256": "4607297a7ea8a012f08271b6820f650340e0e372af67099b16ca87ccfb271929",
       "source": "config/templates/spec-template.md",
       "type": "file"
     },
@@ -410,7 +417,7 @@
   "kind": "source",
   "kit": {
     "name": "spec-gate-kit",
-    "version": "0.7.0"
+    "version": "0.8.0"
   },
   "schema_version": 2,
   "symlinks": {}

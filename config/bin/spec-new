@@ -2,14 +2,25 @@
 """Scaffold a new spec-first project with a rendered, gate-ready spec.
 
 Usage:
-    spec-new <name> [--title TITLE] [--base DIR] [--no-git] [--force]
+    spec-new <name> [--title TITLE] [--base DIR] [--no-git] [--force] [--docs]
 
 Creates ``<base>/<name>`` (default base ``~/Projects``) containing
 ``.slim/spec/<slug>.md`` rendered from the spec template, an always-writable
-agent scratch zone ``.slim/drafts/`` (gitignored, never authoritative), a
-Diátaxis/ADR ``docs/`` tree (``tutorials``, ``how-to``, ``reference``,
-``explanation``, ``adr`` with ``0000-template.md`` and a concrete
-``0001-<slug>.md``), a short ``README.md`` and a Python/C++ ``.gitignore``.
+agent scratch zone ``.slim/drafts/`` (gitignored, never authoritative), a short
+``README.md`` and a Python/C++ ``.gitignore``.  The default skeleton is
+**docs-free**: no ``docs/**`` is created, because documentation is optional and
+should follow the contract, not precede it.
+
+``--docs`` explicitly opts into a documentation skeleton for a *new* project:
+a docs index page, a Diátaxis/ADR ``docs/`` tree (``tutorials``, ``how-to``,
+``reference``, ``explanation``, ``adr`` with ``0000-template.md`` and a concrete
+``0001-<slug>.md``), and a concrete ADR reference in the emitted spec.  Each
+Diátaxis page starts with a leading ``doc-meta`` fence declaring
+``{"status": "draft"}`` *before* its ``#`` heading, so a freshness checker
+recognizes the metadata.  ``--docs`` is scaffold-time only: existing files are
+never edited (``--force`` fills only missing ones), so an existing docs tree is
+left untouched.
+
 The ``.gitignore`` also carries the ``spec-gate worktrees`` block
 (``.slim/worktrees/`` and ``.slim/worktrees.json``): lane checkouts and their
 local metadata are never committed, so they cannot keep ``tree_dirty``
@@ -43,7 +54,11 @@ ADR_STATUS_FIELD_RE = re.compile(
     r"^([ \t]*(?:-[ \t]*\*\*Статус:\*\*|status:)[ \t]*).*$", re.MULTILINE
 )
 
-# Diátaxis / Nygard ADR skeleton emitted on every scaffold.
+# Diátaxis / Nygard ADR skeleton, emitted only with --docs.  Every Diátaxis
+# page carries a leading ``doc-meta`` fence with ``status: draft`` BEFORE its
+# ``#`` heading: a metadata block after the heading is prose, not metadata.
+DOC_META_DRAFT = '```doc-meta\n{"status": "draft"}\n```\n'
+
 DIATAXIS_READMES = {
     "docs/tutorials/README.md": (
         "# Tutorials (Diátaxis)\n\n"
@@ -61,20 +76,37 @@ DIATAXIS_READMES = {
         "# Explanation (Diátaxis)\n\n"
         "Объяснения причин, компромиссов и границ применимости.\n"
     ),
-    "docs/adr/README.md": (
-        "# Architecture Decision Records (Nygard)\n\n"
-        "Формат имени: `NNNN-title.md`. Шаблон: `0000-template.md`.\n"
-    ),
 }
 
+DOCS_INDEX = """# Documentation
+
+Индекс документации проекта. Разделы Diátaxis:
+
+- [Tutorials](tutorials/README.md) — обучение с нуля.
+- [How-To](how-to/README.md) — рецепты прикладных задач.
+- [Reference](reference/README.md) — нормативные контракты и интерфейсы.
+- [Explanation](explanation/README.md) — причины, компромиссы, границы.
+- [ADR](adr/README.md) — журнал архитектурных решений (Nygard).
+
+Страницы начинаются с `doc-meta`-фенса (`status: draft|stable|deprecated`);
+`stable` привязывается к байтам исходной спеки.
+"""
+
+ADR_README = """# Architecture Decision Records (Nygard)
+
+Формат имени: `NNNN-title.md`. Шаблон: `0000-template.md`.
+"""
+
 USAGE = """Usage:
-    spec-new <name> [--title TITLE] [--base DIR] [--no-git] [--force] [--help]
+    spec-new <name> [--title TITLE] [--base DIR] [--no-git] [--force] [--docs] [--help]
 
 Create a new spec-first project skeleton. <name> is the project directory
 name (slug = lowercased, '_'/'.' replaced by '-'). Default base is
-$HOME/Projects. A Diátaxis/ADR docs/ tree is emitted alongside the spec. The
-generated spec must be human-approved before code may be written; until then
-spec-gate blocks edits with [SPEC-GATE BLOCKED].
+$HOME/Projects. The default skeleton is docs-free (spec, .slim/drafts/,
+README.md, .gitignore); --docs also emits the Diátaxis/ADR docs tree with
+draft doc-meta stubs and a concrete ADR reference in the spec. The generated
+spec must be human-approved before code may be written; until then spec-gate
+blocks edits with [SPEC-GATE BLOCKED].
 """
 
 GITIGNORE = """# Drafts zone: agent scratch, always writable by spec-gate, never authoritative
@@ -128,6 +160,7 @@ def parse_args(argv: list[str]) -> dict:
     base = DEFAULT_BASE
     no_git = False
     force = False
+    docs = False
 
     i = 1
     while i < len(argv):
@@ -149,6 +182,8 @@ def parse_args(argv: list[str]) -> dict:
             no_git = True
         elif arg == "--force":
             force = True
+        elif arg == "--docs":
+            docs = True
         elif arg.startswith("-") and arg != "-":
             die(f"unknown option: {arg}")
         elif name is None:
@@ -164,16 +199,25 @@ def parse_args(argv: list[str]) -> dict:
             f"invalid project name: {name!r} "
             "(must match ^[A-Za-z0-9][A-Za-z0-9._-]*$, e.g. 'my-project')"
         )
-    return {"name": name, "title": title, "base": base, "no_git": no_git, "force": force}
+    return {
+        "name": name,
+        "title": title,
+        "base": base,
+        "no_git": no_git,
+        "force": force,
+        "docs": docs,
+    }
 
 
-def render_spec(template: str, title: str, slug: str) -> str:
+def render_spec(template: str, title: str, slug: str, *, docs: bool) -> str:
     text = template.replace("# <Название задачи>", f"# {title}", 1)
     text = text.replace("YYYY-MM-DD", datetime.date.today().isoformat())
     text = text.replace("<branch-or-path>", "main")
     text = text.replace("<task_slug>", slug)
-    # Point the spec at its concrete ADR instead of the NNNN placeholder.
-    text = SPEC_ADR_PLACEHOLDER_RE.sub(lambda _m: f"docs/adr/0001-{slug}.md", text)
+    if docs:
+        # Point the spec at its concrete ADR instead of the NNNN placeholder;
+        # without --docs the placeholder stays and is not a docs reference.
+        text = SPEC_ADR_PLACEHOLDER_RE.sub(lambda _m: f"docs/adr/0001-{slug}.md", text)
     for leftover in ("<Название задачи>", "<branch-or-path>", "<task_slug>", "YYYY-MM-DD"):
         if leftover in text:
             die(f"rendered spec still contains placeholder {leftover!r}")
@@ -256,6 +300,7 @@ def main(argv: list[str]) -> int:
     title: str = opts["title"] or name
     base: Path = opts["base"]
     force: bool = opts["force"]
+    docs: bool = opts["docs"]
 
     slug = name.lower().replace("_", "-").replace(".", "-")
     target = base / name
@@ -267,7 +312,7 @@ def main(argv: list[str]) -> int:
 
     if not SPEC_TEMPLATE.is_file():
         die(f"spec template not found: {SPEC_TEMPLATE}")
-    if not ADR_TEMPLATE.is_file():
+    if docs and not ADR_TEMPLATE.is_file():
         die(f"adr template not found: {ADR_TEMPLATE}")
 
     base.mkdir(parents=True, exist_ok=True)
@@ -277,20 +322,32 @@ def main(argv: list[str]) -> int:
     readme_path = target / "README.md"
     gitignore_path = target / ".gitignore"
 
-    adr_template_text = ADR_TEMPLATE.read_text(encoding="utf-8")
-
     created: list[Path] = []
     drafts_dir = target / DRAFTS_DIR_REL
     drafts_dir.mkdir(parents=True, exist_ok=True)
     created.append(drafts_dir)
-    write_new(spec_path, render_spec(SPEC_TEMPLATE.read_text(encoding="utf-8"), title, slug), force, created)
+    spec_text = render_spec(SPEC_TEMPLATE.read_text(encoding="utf-8"), title, slug, docs=docs)
+    write_new(spec_path, spec_text, force, created)
     write_new(readme_path, render_readme(name, slug, spec_path.resolve()), force, created)
     write_new(gitignore_path, GITIGNORE, force, created)
     ensure_gitignore_entries(gitignore_path, GITIGNORE_ENTRIES)
-    for rel, content in DIATAXIS_READMES.items():
-        write_new(target / rel, content, force, created)
-    write_new(target / "docs" / "adr" / "0000-template.md", adr_template_text, force, created)
-    write_new(target / "docs" / "adr" / f"0001-{slug}.md", render_adr(adr_template_text, slug), force, created)
+
+    # --docs is scaffold-time only: it creates the documentation skeleton of a
+    # new project and never edits an existing file (write_new keeps --force
+    # additive), so a pre-existing docs tree stays byte-identical.
+    if docs:
+        adr_template_text = ADR_TEMPLATE.read_text(encoding="utf-8")
+        write_new(target / "docs" / "README.md", DOCS_INDEX, force, created)
+        for rel, content in DIATAXIS_READMES.items():
+            write_new(target / rel, DOC_META_DRAFT + "\n" + content, force, created)
+        write_new(target / "docs" / "adr" / "README.md", ADR_README, force, created)
+        write_new(target / "docs" / "adr" / "0000-template.md", adr_template_text, force, created)
+        write_new(
+            target / "docs" / "adr" / f"0001-{slug}.md",
+            render_adr(adr_template_text, slug),
+            force,
+            created,
+        )
 
     if not opts["no_git"]:
         try:
@@ -312,7 +369,10 @@ def main(argv: list[str]) -> int:
         print(path)
     print()
     print("Next steps:")
-    print("  1. Repository structure: docs/{tutorials,how-to,reference,explanation,adr}/, .slim/spec/, .slim/drafts/")
+    if docs:
+        print("  1. Docs: docs/{tutorials,how-to,reference,explanation,adr}/ (draft doc-meta stubs), .slim/spec/, .slim/drafts/")
+    else:
+        print("  1. Layout: .slim/spec/, .slim/drafts/ (docs-free; add docs when they follow the contract)")
     print(f"  2. Fill in the specification: {spec_path}")
     print(f"  3. Approve it as a human: ~/.config/opencode/bin/spec-approve {spec_path}")
     print("  4. Until approved, code edits stay blocked by [SPEC-GATE BLOCKED].")

@@ -1,6 +1,6 @@
 # spec-gate-kit — переносимый комплект управления спецификациями для OpenCode
 
-**Версия `0.7.0` · состояние контрактов — `config/bin/spec-status` · ревизии — `git log`**
+**Версия `0.8.0` · состояние контрактов — `config/bin/spec-status` · ревизии — `git log`**
 
 **Что это.** Самодостаточный набор механики «запрета кода без одобренной
 спецификации» для агентных сессий OpenCode: плагин Zero-Code Gate, CLI жизненного
@@ -26,15 +26,15 @@
 |---|---|---|
 | `config/` | source managed-поставки | CLI, плагин, тесты, снапшоты, шаблоны, доктрина; какие именно файлы ставятся — `kit.json` (см. ниже) |
 | `kit.json` | логические packs поставки | `core` (`bin/**`), `skills`, `agents`; `project_owned` (`.slim/**`, `.gitignore`, `.github/**`); `executable ["bin/*"]` |
-| `MANIFEST.json` | source-манифест schema v2 | payload-only (`files`/`symlinks`), без `source`/`layout`; число файлов считает `kit.py build` (на этом снимке 58); проверяется `kit.py build --check` |
-| `docs/` | доктрина и заметки | ADR `0000…0004`, Diátaxis-квадранты (`tutorials/`, `how-to/`, `reference/`, `explanation/`), `guides/`, `notes/`, `SPEC-OpenCode-Hardening.md` — **human-owned (GOV-2)** |
+| `MANIFEST.json` | source-манифест schema v2 | payload-only (`files`/`symlinks`), без `source`/`layout`; число файлов определяет `kit.py build` (не хардкодится в тексте); проверяется `kit.py build --check` |
+| `docs/` | human-owned документация | ADR, guides/notes, опциональные Diátaxis-страницы; `docs/**` — GOV-2 (tool-immutable), `documentation/**` — opt-in non-GOV2; `docs-lint` проверяет только контракты, `docs-fresh` — read-only freshness |
 | `research/` | исследовательские материалы + симуляция `research/sim/` | `M1…M4`, `S1…S6`, `SYNTHESIS.md`, `sim/` (скрипты + результаты) |
 | `.slim/spec/` | контракты самого кита, `notes/`, `archive/` | активные и архивные контракты — `config/bin/spec-status --brief`; очередь и назначение — `.slim/spec/ROADMAP.md` (индекс, не контракт); `notes/` — аудит |
 | `verify/` | DoD-evidence прогонов (`<id>.json`, schema v3) | **доказательство, не мусор**; число файлов не фиксируется |
 | `examples/` | сквозные примеры контрактов | `minimal/` (см. `examples/README.md`) |
-| `VERSION` | semver кита | `0.7.0` |
+| `VERSION` | semver кита | `0.8.0` |
 | `CHANGELOG.md` | история изменений | Keep a Changelog |
-| `DEBT.md` | отложенный долг | supply: file↔dir, lockfile, Napalm, `--empty-trash`, concurrency, case-insensitive; lanes: namespaced evidence, cross-lane id merge, removed-lane legacy, path/preflight follow-ups |
+| `DEBT.md` | отложенный долг | supply: file↔dir, lockfile, Napalm, `--empty-trash`, concurrency, case-insensitive; lanes: namespaced evidence, cross-lane id merge, removed-lane legacy, path/preflight follow-ups; docs: consumer/ADR render limits |
 | `install.sh` | managed-supply installer: plan / apply / verify / adopt | bash ≥ 4.4; plan по умолчанию; см. §3 |
 | `.github/workflows/ci.yml` | CI: pytest + `node --test` + manifest + чекеры + `install` + install-smoke | см. §3 |
 | `.gitignore` | игнор кэшей (`__pycache__/`, `.pytest_cache/`, `.serena/`, `.spec-gate-kit/`) | `verify/**` **не** игнорируется — см. §5 |
@@ -52,25 +52,27 @@ LOC здесь не фиксируются (они гниют): `wc -l <path>` �
 | `config/bin/spec-revoke` | Отзыв: project-relative по repo-key + legacy stores, чистит пустые legacy-каталоги |
 | `config/bin/spec-status` | `INTAKE → … → DONE`, `--brief/--aging-days`, `--approvals-dir`; freshness + worktree kind/lane policy/store/`other_worktree`; `INVALID` — exit 1 |
 | `config/bin/spec-retire` | `DONE → archive/**`, policy-aware; `--in-lane` only in a genuine linked worktree; печатает `deny` |
-| `config/bin/spec-new` | Скаффолд: спека, `.slim/drafts/`, `.slim/worktrees/` + `.slim/worktrees.json` ignore, Diátaxis, `docs/adr/`, README, `.gitignore`, `git init` |
+| `config/bin/spec-new` | Скаффолд: спека, `.slim/drafts/`, `.slim/worktrees/` + `.slim/worktrees.json` ignore, README, `.gitignore`, `git init`; docs-free, `--docs` adds draft-meta scaffold |
 | `config/bin/dod-run` | Исполнение `dod`-чеков → `verify/<id>.json` (v3); approval + fixed store + TOCTOU |
-| `config/bin/docs-lint` | Линт контрактов: статус, `scope`, ADR-ссылки, коллизии `dod.id` |
+| `config/bin/docs-lint` | Contract-only линт: статус, `scope`, ADR-ссылки, file-like docs paths, коллизии `dod.id`; docs tree не требуется |
+| `config/bin/docs-fresh` | Read-only `doc-meta`/hash checker: stable pinned to spec bytes, draft/deprecated, release root/stable, JSON/quiet |
 | `config/bin/spec-preflight` | Read-only pre-approval линт: deny-shadow, no-git/pattern warning, dod-history, policy, heavy-дубли |
 | `config/bin/wave-run` | Волна; `--execute` representative через sibling `dod-run`, member evidence v3 с guard; fixed store |
 | `config/bin/gate-off`, `config/bin/gate-on` | Локальный escape hatch (`<root>/.slim/GATE-OFF`) — только человеку |
-| `config/bin/spec_scope.py` | `scope`/glob, `dod`, `approval_conflicts`, `evidence_state`; `repo_key`/`approval_dirs`/`is_linked_worktree`, `lane_policy`, freshness |
+| `config/bin/spec_scope.py` | `scope`/glob, `dod`, `approval_conflicts`, `evidence_state`; `repo_key`/`approval_dirs`/`is_linked_worktree`, `lane_policy`, `docs_policy`, freshness |
 | `config/tools/gov/check_portability.py` | Исполняемый чекер портируемости: `paths` / `config` / `install` (stdlib); `install` = target `kit.py verify` + completeness + receipt + independent hash |
 | `config/tools/gov/kit.py` | CLI managed supply: `build/plan/apply/verify/adopt`, schema v2; default selection from installed; `--select` one-shot; exit 0/1/2/3 |
 | `config/tools/gov/kit_manifest.py` | Payload-only schema v2, v1 legacy reader, selection/identity/state, atomic apply, manifest last |
 | `config/tools/gov/scope_vectors.json` | Вектор-кейсы glob-семантики `scope` |
 
-**Тесты CLI** — `config/bin/tests/*.py` (19 файлов; число строк не фиксируется):
-`test_audit_verify.py`, `test_docs_lint.py`, `test_dod_run.py`, `test_freshness.py`,
-`test_gate_marker.py`, `test_kit_install.py`, `test_kit_manifest.py`,
-`test_kit_supply.py`, `test_portable_paths.py`, `test_scope_parity.py`,
-`test_spec_approve.py`, `test_spec_new.py`, `test_spec_preflight.py`,
-`test_spec_retire.py`, `test_spec_revoke.py`, `test_spec_status.py`,
-`test_wave_run.py`, `test_wave_run_real_dod.py`, `test_worktree_lanes.py`.
+**Тесты CLI** — `config/bin/tests/*.py` (20 файлов; число строк не фиксируется):
+`test_audit_verify.py`, `test_docs_fresh.py`, `test_docs_lint.py`,
+`test_dod_run.py`, `test_freshness.py`, `test_gate_marker.py`,
+`test_kit_install.py`, `test_kit_manifest.py`, `test_kit_supply.py`,
+`test_portable_paths.py`, `test_scope_parity.py`, `test_spec_approve.py`,
+`test_spec_new.py`, `test_spec_preflight.py`, `test_spec_retire.py`,
+`test_spec_revoke.py`, `test_spec_status.py`, `test_wave_run.py`,
+`test_wave_run_real_dod.py`, `test_worktree_lanes.py`.
 
 Остальное в `config/`:
 `templates/{spec-template,adr-template,ARCH}.md`,
@@ -289,6 +291,48 @@ LOC здесь не фиксируются (они гниют): `wc -l <path>` �
   labeled ignore block (идемпотентно, сохраняя custom `.gitignore`); сам
   каталог не создаёт.
 
+### Documentation lifecycle (0.8.0)
+
+- **Policy.** `ARCH.md` `kit-policy.docs` reads lazily via `docs_policy`:
+  `profile: none|draft|release`, `roots: ["docs"]` default. `none` requires no
+  docs; `draft` is the same enforcement with an early-stage name; `release`
+  requires an existing non-empty root and at least one `stable` page.
+  `docs/**` remains the only GOV-2 (human-only) docs zone; `documentation/**` is
+  an explicit opt-in and is **not** GOV-2. Invalid policy is
+  `profile: invalid` for display, while `docs-fresh` calls the strict reader and
+  exits 2 with a clean policy error.
+- **`docs-lint` is contract-only.** It does not require Diátaxis directories or
+  warn on empty quadrants, and it does not read the docs policy. Missing concrete
+  ADR reference — WARNING; a referenced ADR or file-like `docs/...` path that is
+  missing — ERROR. Placeholders/planned paths (`<...>`, `*`, `{...}`) are
+  ignored. `docs-lint` remains read-only.
+- **`spec-new` is docs-free by default.** It creates the spec, `.slim/drafts/`,
+  `README.md`, `.gitignore` and no `docs/**`. `--docs` is an explicit
+  new-project scaffold: docs index, ADR template + concrete ADR, four Diátaxis
+  READMEs whose **leading** `doc-meta {"status":"draft"}` fence precedes the
+  heading. It never edits an existing docs tree.
+- **`docs-fresh` is read-only.** It scans configured roots for `*.md` (skipping
+  `adr/**`, indexes, archives/cache dirs), reads only a leading `doc-meta`
+  fence, and reports `ok|stale|unversioned|draft|deprecated|invalid`. `stable`
+  requires `sources` with a spec slug and a matching 64-hex `spec_sha256` of the
+  current active/archive bytes; `draft`/`deprecated` are not hash-checked.
+  `unversioned` is a WARNING under `none|draft` and ERROR under `release`;
+  `draft` pages are `doc-draft` warnings under `release`; `release` also errors
+  on a missing/empty root (`release-root`) and no stable page
+  (`release-stable`). `--json` is one object, `--quiet` suppresses warnings,
+  exit is 0 clean/warnings, 1 doc error, 2 policy/usage/read error. Invalid
+  leading metadata/slug/hash is a doc error (exit 1); invalid policy or a
+  symlink/outside page is a read/policy error (exit 2).
+- **`stable` means pinned bytes, not DONE certification.** `docs-fresh` checks
+  page↔spec-byte consistency; “stable after release” remains a human rule, not a
+  machine verdict. It is a release/check tool, **not** a gate or mandatory DoD.
+- **Timing.** Agent drafts live in `.slim/drafts/<slug>/`; a human writes or
+  updates **stable** docs after the source contract is released; re-editing the
+  spec makes a pinned page stale until the human updates it. ADRs are decision
+  records, may precede code, and are skipped by `docs-fresh`. Existing `docs/**`
+  is never tool-written; `documentation/**` is agent-writable working docs and
+  not GOV-2.
+
 - **Кто что может.** Агентам: `spec-new`, `spec-status` (`--brief`,  `--aging-days`, `--approvals-dir`; freshness/`stale_reason`), `spec-retire
   --done` (DONE/non-standing; under `hybrid` after the evidence commit),
   `dod-run`, `docs-lint`, `spec-preflight`, `wave-run`, `spec-approve --list`
@@ -393,10 +437,10 @@ completeness) и install-smoke (`install.sh` plan/apply/verify).
 | `файл:line` | Что заменить |
 |---|---|
 | `config/command/spec-approve.md:9` | Абсолютный путь в `!`-строке TUI-команды — на путь целевой машины. **Правит только человек**: файл лежит в `deny`-зоне `config/command/**`, агент писать в него не вправе (GOV-2). |
-| `config/AGENTS.md:618,620` | Пути Python-окружения (`~/ml_base/.venv`, `uv pip …`) |
-| `config/AGENTS.md:621,623` | Локальные проекты/conda (`~/Projects/…`, `~/.conda/envs/…`) |
-| `config/AGENTS.md:353-364` | Таблица моделей/ролей (`opencode-go/*`) и их варианты |
-| `config/AGENTS.md:407-411` | Таблица councillors (`@council`) |
+| `config/AGENTS.md:659,661` | Пути Python-окружения (`~/ml_base/.venv`, `uv pip …`) |
+| `config/AGENTS.md:662,664` | Локальные проекты/conda (`~/Projects/…`, `~/.conda/envs/…`) |
+| `config/AGENTS.md:359-370` | Таблица моделей/ролей (`opencode-go/*`) и их варианты |
+| `config/AGENTS.md:413-417` | Таблица councillors (`@council`) |
 | `config/opencode.json:5` | `permission.external_directory` (`*` deny, `~/Projects/**`, `/tmp/opencode/**`) — под вашу машину. Каталоги живой конфигурации OpenCode сюда добавлять **нельзя**. |
 | `config/opencode.json:318` | MCP `serena` (`command`) — бинарь берётся из `$PATH` |
 | `config/opencode.json:329` | MCP `jupyter` (`JUPYTER_URL`, `JUPYTER_TOKEN`) |
@@ -461,6 +505,10 @@ policy. Решение и формула зафиксированы в
 - **Supply debt — 0.6.0.** File→dir restructure (explicit refusal), lockfile
   policy, Napalm adapter, `--empty-trash`, concurrency lock и case-insensitive
   paths не реализованы; см. `DEBT.md`.
+- **Docs lifecycle — 0.8.0.** `docs-fresh` остаётся release/check-инструментом,
+  не гейтом и не обязательным DoD; в CI он пока не подключён, стабильные
+  страницы обновляет человек. `docs-lint` не проверяет ADR-содержание и
+  `docs_policy`; рендер/контент ADR — отдельный долг. См. `DEBT.md`.
 - **F8 — политика `verify/**`.** Выбор tracked / untracked + `.gitignore` / внешнее
   артефакт-хранилище — отдельное продуктовое решение человека; контракт его не
   предрешает. Аудит 2026-10-02 рекомендует **tracked** (совпадает с `.gitignore`,
@@ -477,7 +525,7 @@ policy. Решение и формула зафиксированы в
 
 ## 6. Честные ограничения
 
-- Гейт даёт **трение и аудит-след**, не безопасность. 0.7.0 сохраняет
+- Гейт даёт **трение и аудит-след**, не безопасность. 0.8.0 сохраняет
   **tool-path trust** для собственных якорей гейта: `write`/`edit`/MCP-writer
   больше не подменяют approval-запись, плагин, human-only CLI и audit-журнал
   (`trust-anchor`), а также не правят `GATE-OFF`/`ARCH.md` (`gate-control`). Но
@@ -492,11 +540,16 @@ policy. Решение и формула зафиксированы в
   `scope` — project-policy override с известным риском research M4/H2, **не**
   заявление о safety-equivalence глобальному cert. Same-uid и `bash` остаются
   вне гарантий.
-- **0.7.0 не меняет freshness/evidence/supply-схему** и не реализует
+- **0.8.0 не меняет freshness/evidence/supply- или lane-схему** и не реализует
   namespaced evidence, `spec-lane` CLI или автоматические
   `git worktree add/remove/merge`. Плоский `verify/<id>.json` и cross-lane
   same-id merge остаются остаточным риском; удалённый до cleanup lane оставляет
   недостижимый legacy. Детали — `DEBT.md`.
+- **Docs lifecycle — 0.8.0, не гейт.** `docs-fresh` — read-only release/check
+  инструмент: stable означает «страница привязана к этим байтам спеки», **не**
+  DONE-сертификацию; `docs-lint` контрактный и не требует docs-каталогов;
+  `docs/**` остаётся human-only, `documentation/**` — opt-in non-GOV2.
+  `docs-fresh` не входит в гейт, а его consumer/ADR-render долги — в `DEBT.md`.
 - **Что гейт не держит.** Вложенный `.git` под gated root создаёт намеренную
   repo-границу и может работать как agent-writable off-switch (`findRoot`
   останавливается на `.git`); непокрытая конфигурация (`opencode.json`,

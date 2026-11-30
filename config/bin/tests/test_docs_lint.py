@@ -1,4 +1,17 @@
-"""Subprocess tests for bin/docs-lint (per-spec mode + duplicate dod ids).
+"""Subprocess tests for bin/docs-lint (contract-only lint + duplicate dod ids).
+
+``docs-lint`` is contract-only: it never requires a docs tree, a Diátaxis
+quadrant or an ADR, and it never reads the project's docs policy.  The tests
+pin that contract (spec ``docs-lifecycle-p0`` §3.2/§4.2):
+
+* no docs directories at all -> rc 0;
+* a missing ADR reference is a WARNING (``adr-reference``), not an ERROR;
+* a *referenced* ADR that does not exist is an ERROR (reported once);
+* an empty quadrant is not a warning any more;
+* a missing file-like ``docs/...`` path is an ERROR;
+* placeholder/planned paths (``NNNN-<title>.md``, ``*.md``, ``{a,b}``,
+  ``docs/**``, a bare ``docs/reference/``) are ignored;
+* the raw spec template itself lints clean (only the ADR warning).
 
 Fixtures are built under ``/tmp/opencode`` (the approved scratch dir) and each
 test owns a fresh directory that is removed afterwards.  Stdlib only (plus
@@ -19,15 +32,8 @@ BIN = Path(__file__).resolve().parents[1]  # config/bin (repo-local, never the l
 CLI = BIN / "docs-lint"
 DOD_RUN = BIN / "dod-run"
 SPEC_STATUS = BIN / "spec-status"
+SPEC_TEMPLATE = BIN.parent / "templates" / "spec-template.md"
 SCRATCH = Path("/tmp/opencode")
-
-DIATAXIS_DIRS = (
-    "docs/tutorials",
-    "docs/how-to",
-    "docs/reference",
-    "docs/explanation",
-    "docs/adr",
-)
 
 SCOPE_OK = '{"allow": ["src/**"], "deny": []}'
 
@@ -48,12 +54,17 @@ def workdir():
 
 
 def make_project(base: Path, name: str = "proj") -> Path:
-    """A minimal valid project: the five framework dirs plus one real ADR."""
+    """A bare gated project: only the spec directory is structural."""
     root = base / name
-    for rel in DIATAXIS_DIRS:
-        (root / rel).mkdir(parents=True, exist_ok=True)
-    (root / "docs" / "adr" / "0001-test.md").write_text("# ADR 1\n", encoding="utf-8")
+    root.mkdir(parents=True, exist_ok=True)
     return root
+
+
+def add_adr(root: Path, rel: str = "docs/adr/0001-test.md") -> Path:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("# ADR 1\n", encoding="utf-8")
+    return path
 
 
 def add_spec(
@@ -62,20 +73,17 @@ def add_spec(
     *,
     token: str = "draft",
     dod_ids: tuple[str, ...] | None = ("build",),
-    adr_ref: str = "docs/adr/0001-test.md",
+    adr_ref: str | None = "docs/adr/0001-test.md",
+    create_adr: bool = True,
+    body: tuple[str, ...] = (),
 ) -> Path:
-    lines = [
-        f"# {slug}",
-        "",
-        f"- **Статус спецификации:** `{token}`",
-        "",
-        f"See {adr_ref}.",
-        "",
-        "```scope",
-        SCOPE_OK,
-        "```",
-        "",
-    ]
+    lines = [f"# {slug}", "", f"- **Статус спецификации:** `{token}`", ""]
+    if adr_ref is not None:
+        lines += [f"See {adr_ref}.", ""]
+        if create_adr:
+            add_adr(root, adr_ref)
+    lines += [*body, ""]
+    lines += ["```scope", SCOPE_OK, "```", ""]
     if dod_ids is not None:
         checks = ", ".join(f'{{"id": "{cid}", "cmd": "true"}}' for cid in dod_ids)
         lines += ["```dod", f'{{"checks": [{checks}]}}', "```", ""]
@@ -111,7 +119,137 @@ def test_clean_project_no_error(workdir: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 2. two contracts sharing a check id -> ERROR naming both
+# 2. docs are optional: no directories, no ADR -> rc 0, one WARNING
+# ---------------------------------------------------------------------------
+
+
+def test_no_docs_directories_is_clean(workdir: Path) -> None:
+    """A project with only ``.slim/spec`` is valid: docs are not mandatory."""
+    root = make_project(workdir)
+    add_spec(root, "alpha", adr_ref=None, dod_ids=("alpha_build",))
+
+    result = run(root)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "ERROR" not in result.stdout
+    assert "diataxis" not in result.stdout.lower()
+    assert not (root / "docs").exists()
+
+
+def test_adr_absence_is_a_warning_not_an_error(workdir: Path) -> None:
+    root = make_project(workdir)
+    add_spec(root, "alpha", adr_ref=None, dod_ids=("alpha_build",))
+
+    result = run(root)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "[adr-reference]" in result.stdout
+    assert result.stdout.startswith("WARN:")
+    assert "ERROR" not in result.stdout
+
+
+def test_missing_referenced_adr_is_an_error(workdir: Path) -> None:
+    root = make_project(workdir)
+    add_spec(root, "alpha", adr_ref="docs/adr/9999-missing.md", create_adr=False)
+
+    result = run(root)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "ERROR" in result.stdout
+    assert "[adr-reference]" in result.stdout
+    assert "docs/adr/9999-missing.md" in result.stdout
+    # A broken ADR is reported once, as adr-reference (not again as docs-path).
+    assert "[docs-path]" not in result.stdout
+
+
+def test_empty_quadrant_has_no_warning(workdir: Path) -> None:
+    """An existing quadrant holding only its README is fine (no dirs checks)."""
+    root = make_project(workdir)
+    add_spec(root, "alpha", dod_ids=("alpha_build",))
+    for rel in ("docs/tutorials", "docs/how-to", "docs/reference", "docs/explanation"):
+        quadrant = root / rel
+        quadrant.mkdir(parents=True, exist_ok=True)
+        (quadrant / "README.md").write_text("# index\n", encoding="utf-8")
+
+    result = run(root)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "WARN" not in result.stdout  # not even the ADR warning: one exists
+    assert "diataxis" not in result.stdout.lower()
+
+
+# ---------------------------------------------------------------------------
+# 3. file-like docs paths are checked; placeholders/plans are not
+# ---------------------------------------------------------------------------
+
+
+def test_missing_file_like_docs_path_is_an_error(workdir: Path) -> None:
+    root = make_project(workdir)
+    add_spec(
+        root,
+        "alpha",
+        body=("See `docs/reference/api.md` for the contract.",),
+    )
+
+    result = run(root)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "[docs-path]" in result.stdout
+    assert "docs/reference/api.md" in result.stdout
+
+
+def test_existing_file_like_docs_path_is_clean(workdir: Path) -> None:
+    root = make_project(workdir)
+    page = root / "docs" / "reference" / "api.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("# API\n", encoding="utf-8")
+    add_spec(root, "alpha", body=("See `docs/reference/api.md`.",))
+
+    result = run(root)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "ERROR" not in result.stdout
+
+
+def test_placeholder_and_planned_paths_are_ignored(workdir: Path) -> None:
+    root = make_project(workdir)
+    add_spec(
+        root,
+        "alpha",
+        adr_ref=None,
+        body=(
+            (
+                "Планы: `docs/adr/NNNN-<title>.md`, `docs/reference/*.md`, "
+                "`docs/{a,b}/x.md`, `docs/**`, `docs/reference/`."
+            ),
+            "Планируемый файл: docs/guides/<slug>/index.md",
+        ),
+    )
+
+    result = run(root)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "[docs-path]" not in result.stdout
+    assert "ERROR" not in result.stdout
+
+
+def test_raw_template_placeholders_are_ignored(workdir: Path) -> None:
+    """The shipped spec template itself lints clean: only the ADR WARNING."""
+    root = make_project(workdir)
+    spec = root / ".slim" / "spec" / "raw-template.md"
+    spec.parent.mkdir(parents=True, exist_ok=True)
+    spec.write_text(SPEC_TEMPLATE.read_text(encoding="utf-8"), encoding="utf-8")
+
+    result = run(root)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "ERROR" not in result.stdout
+    assert "[adr-reference]" in result.stdout  # the NNNN placeholder is not a ref
+    assert result.stdout.count("WARN:") == 1
+
+
+# ---------------------------------------------------------------------------
+# 4. two contracts sharing a check id -> ERROR naming both
 # ---------------------------------------------------------------------------
 
 
@@ -142,7 +280,7 @@ def test_no_duplicate_is_silent(workdir: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. duplicate id within one spec -> ERROR
+# 5. duplicate id within one spec -> ERROR
 # ---------------------------------------------------------------------------
 
 
@@ -158,7 +296,7 @@ def test_duplicate_within_one_spec(workdir: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 4. --spec lints only that file and reports its collisions
+# 6. --spec lints only that file and reports its collisions
 # ---------------------------------------------------------------------------
 
 
@@ -167,7 +305,7 @@ def test_spec_mode_only_that_file(workdir: Path) -> None:
     add_spec(root, "alpha", dod_ids=("shared",))
     add_spec(root, "beta", dod_ids=("shared",))
     # A third, broken spec: its missing-ADR error must NOT appear in --spec mode.
-    add_spec(root, "broken", dod_ids=("other",), adr_ref="docs/adr/9999-missing.md")
+    add_spec(root, "broken", dod_ids=("other",), adr_ref="docs/adr/9999-missing.md", create_adr=False)
 
     default = run(root)
     assert default.returncode == 1
@@ -191,7 +329,7 @@ def test_spec_mode_accepts_slug_md_and_path(workdir: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 5. --spec with an unknown slug -> nonzero + available list
+# 7. --spec with an unknown slug -> nonzero + available list
 # ---------------------------------------------------------------------------
 
 
@@ -208,7 +346,7 @@ def test_spec_unknown_slug(workdir: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 6. an index file is never linted as a contract
+# 8. an index file is never linted as a contract
 # ---------------------------------------------------------------------------
 
 
@@ -216,7 +354,14 @@ def test_index_is_not_linted_as_contract(workdir: Path) -> None:
     root = make_project(workdir)
     # Point the index at a missing ADR and give it a scope fence: if it were
     # treated as a contract it would produce an ERROR, but it is an index.
-    add_spec(root, "ROADMAP", token="roadmap", dod_ids=None, adr_ref="docs/adr/9999-missing.md")
+    add_spec(
+        root,
+        "ROADMAP",
+        token="roadmap",
+        dod_ids=None,
+        adr_ref="docs/adr/9999-missing.md",
+        create_adr=False,
+    )
 
     result = run(root)
 
@@ -225,7 +370,7 @@ def test_index_is_not_linted_as_contract(workdir: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 7. sibling tools still import / run
+# 9. sibling tools still import / run
 # ---------------------------------------------------------------------------
 
 
@@ -241,7 +386,7 @@ def test_sibling_tools_import(tool: Path, workdir: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 8. the changed CLIs byte-compile
+# 10. the changed CLIs byte-compile
 # ---------------------------------------------------------------------------
 
 

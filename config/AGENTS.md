@@ -178,8 +178,9 @@ and is **always refused** for `docs/**`.
   `DONE`, indexes, `undeclared` and text-approved-without-record
   (`needs-record`).
 - **An agent MAY run:** `bin/spec-new <name>` (scaffold a project: spec from
-  `templates/spec-template.md`, the Diátaxis tree, `docs/adr/`, `README.md`,
-  `.gitignore`, `git init`), `bin/spec-status [<path>] [--spec <slug|path>]
+  `templates/spec-template.md`, `.slim/drafts/`, README, `.gitignore`, `git
+  init`; docs-free unless the human requested `--docs`, which adds the Diátaxis
+  tree, `docs/adr/` and draft `doc-meta` stubs), `bin/spec-status [<path>] [--spec <slug|path>]
   [--brief] [--aging-days N] [--approvals-dir PATH] [--json]` (read-only derived
   state; **multi-spec**: by default it reports every active contract and prints
   `index:`/`undeclared:` info lines, `--json` is an array, `--spec` selects one —
@@ -197,9 +198,10 @@ and is **always refused** for `docs/**`.
   contracts have a `dod` circuit — index/undeclared/archive are refused without
   writing evidence),
   `bin/docs-lint [<path>] [--spec <slug|path>] [--json] [--quiet]`
-  (lints contracts only; also errors on a DoD check `id` duplicated inside one
-  spec or shared by two contracts, because the flat `verify/<id>.json` store
-  would be overwritten and one of them could never reach `DONE`),
+  (contracts only: status, `scope`, ADR references, file-like docs paths,
+  duplicate DoD ids; no docs dirs required)
+  and `bin/docs-fresh [<path>] [--json] [--quiet]` (read-only docs maturity:
+  leading `doc-meta`, stable pinned bytes, release root/stable; never a gate),
   `bin/spec-preflight [<path>] [--spec <slug|path>] [--json] [--quiet]
   [--approvals-dir PATH]` and
   `bin/wave-run [<path>] [--spec <slug|path>]... [--dry-run] [--json]
@@ -308,7 +310,9 @@ an agent tool).
   DONE). Committing `verify/**` **after** the run is safe under `hybrid`: the
   evidence stays fresh while `X` is an ancestor and the scope digest is
   unchanged. `bin/docs-lint` lints contracts only (index → at most a WARNING,
-  undeclared → exactly one ERROR), validates the `scope` fence (broken form =
+  undeclared → exactly one ERROR; it requires no docs tree, reports ADR absence
+  as WARNING and a referenced-missing ADR/path as ERROR), validates the `scope`
+  fence (broken form =
   ERROR, missing/empty = WARNING) and errors when a DoD check `id` collides
   inside one spec or across two contracts (the flat `verify/<id>.json` store
   would be overwritten, so one of them could never reach `DONE`).
@@ -335,11 +339,12 @@ an agent tool).
   force-push changes ancestry, so evidence must be re-run. `scope` is a
   project-policy override (research M4/H2 risk), not a safety-equivalence claim.
   Kernel-level read-only mounting belongs to the deferred oclab Stage 3. 0.7.0
-  adds lane identity and the fail-closed linked-worktree root but does **not**
-  change freshness/evidence/supply schema or implement namespaced evidence,
-  `spec-lane`, automatic worktree operations or docs lifecycle; flat
-  `verify/<id>.json`, cross-lane same-id merges and a lane removed before
-  migrate/prune remain documented risks in `DEBT.md`. A nested `.git` under a
+  adds lane identity and the fail-closed linked-worktree root; 0.8.0 adds the
+  lazy docs policy and read-only `docs-fresh`, but does **not** change
+  freshness/evidence/supply schema or implement namespaced evidence, `spec-lane`,
+  automatic worktree operations or a docs gate. Flat `verify/<id>.json`,
+  cross-lane same-id merges, removed-lane legacy and the manual docs-fresh/ADR
+  render follow-ups remain documented risks in `DEBT.md`. A nested `.git` under a
   gated root is an intentional repo boundary and can act as an agent-writable
   off-switch (`findRoot` stops at `.git`); unanchored config (`opencode.json`,
   `skills/**`, `AGENTS.md`) is not a tool-gate anchor; `bash` remains the general
@@ -503,6 +508,37 @@ The deprecated, inert `.opencode/` pack was deleted; global skills live in
 | `cli.json` | CLI v2: plugins, diffs, session, animations |
 | `tui.json` | TUI plugin list |
 | `memory.jsonl` | Persistent knowledge graph for the `memory` MCP |
+
+## Documentation lifecycle (spec-gate-kit 0.8.0)
+
+- **Policy.** `ARCH.md` `kit-policy.docs` is read lazily by `docs_policy`:
+  `profile: none|draft|release`, `roots: ["docs"]` by default. `none` requires no
+  docs; `draft` is the same enforcement with an early-stage name; `release`
+  requires an existing non-empty root and at least one `stable` page.
+  `docs/**` is the only GOV-2, human-only docs zone; `documentation/**` is an
+  explicit opt-in and **not** GOV-2. Invalid policy is reported as
+  `profile: invalid`; `docs-fresh` uses strict mode and exits 2.
+- **`docs-lint` contract-only.** It never requires Diátaxis directories, never
+  warns on empty quadrants and does not read `docs_policy`. Missing concrete ADR
+  reference is WARNING `adr-reference`; a referenced ADR or file-like `docs/...`
+  path that is missing is ERROR. Placeholder/planned paths are ignored.
+- **`spec-new` docs-free.** Default scaffold writes no `docs/**`. `--docs`
+  explicitly adds a new-project docs index, ADR template + concrete ADR, and four
+  Diátaxis READMEs whose leading `doc-meta {"status":"draft"}` fence precedes the
+  heading. It never edits an existing docs tree.
+- **`docs-fresh` read-only.** It reads only a leading `doc-meta` fence, skips
+  `adr/**`/indexes/archive/cache directories, and checks `stable` pages against
+  the pinned source spec bytes. `draft`/`deprecated` are not hash-checked;
+  `unversioned` is WARNING under `none|draft` and ERROR under `release`;
+  `release` requires a non-empty root and a stable page (`release-root`/
+  `release-stable`); `doc-draft` is a release warning. JSON/quiet/exit 0/1/2;
+  policy/slug/hash/symlink errors fail closed. `stable` means pinned bytes, not
+  DONE certification; `docs-fresh` is a release/check tool, not a gate or
+  mandatory DoD.
+- **Timing.** Agents draft docs in `.slim/drafts/<slug>/`; a human writes or
+  updates stable docs after the source contract is released. ADRs are decision
+  records, may precede code, and are skipped by `docs-fresh`. Existing `docs/**`
+  is never tool-written; `documentation/**` is agent-writable working docs.
 
 ## Managed supply (spec-gate-kit 0.6.0)
 

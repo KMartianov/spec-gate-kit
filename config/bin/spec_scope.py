@@ -2143,6 +2143,197 @@ def lane_policy(root: Path, *, strict: bool = False) -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
+# Docs policy: ``kit-policy.docs`` (docs-lifecycle-p0 §3.1/§3.5)
+# ---------------------------------------------------------------------------
+
+#: Closed set of documentation profiles.  ``none`` is the default: docs are
+#: optional, an unversioned page is only a WARNING and a stable page's pinned
+#: bytes are still checked.  ``draft`` has the same enforcement and names the
+#: early stage explicitly.  ``release`` requires a non-empty root, at least one
+#: stable page and versioned pages.
+DOCS_PROFILES = ("none", "draft", "release")
+
+#: The default documentation root.  ``docs`` is the only GOV-2 (tool-immutable,
+#: human-only) documentation zone; ``documentation`` is allowed by the policy
+#: but is deliberately *not* GOV-2 (agent-writable working docs).
+DOCS_DEFAULT_ROOT = "docs"
+
+#: First path components that can never be a docs root: they are the git
+#: metadata, the lifecycle/approval store and the evidence store.  ``docs`` and
+#: ``documentation`` are deliberately absent -- both are allowed.
+_DOCS_FORBIDDEN_FIRST = (".git", ".slim", "verify")
+
+
+def _docs_defaults() -> dict[str, object]:
+    """Fresh copy of the documented docs defaults (never shared mutable state)."""
+    return {"profile": "none", "roots": [DOCS_DEFAULT_ROOT]}
+
+
+def _docs_invalid(reason: str, *, strict: bool) -> dict[str, object]:
+    """Invalid-docs result: raise in strict mode, otherwise fail open.
+
+    A broken *optional* docs policy must never brick retention, freshness, the
+    lane or approvals: this reader is separate from :func:`read_kit_policy`,
+    whose exact shape is frozen (docs-lifecycle-p0 §3.1).  ``docs-fresh`` calls
+    with ``strict=True`` and turns the :class:`PolicyError` into a clean exit 2
+    instead of scanning nothing and reporting a clean tree.
+    """
+    if strict:
+        raise PolicyError(f"ARCH.md: invalid 'kit-policy.docs': {reason}")
+    return {"profile": "invalid", "roots": [], "invalid": reason}
+
+
+def _docs_root_problem(root: Path, value: object) -> str | None:
+    """Why ``docs.roots`` entry ``value`` is unsafe, or ``None`` when it is safe.
+
+    Rules (docs-lifecycle-p0 §3.1): a non-empty, relative POSIX path with no
+    ``~``, ``..``, backslash, NUL, empty or ``.`` component; not under
+    ``.git/``, ``.slim/`` or ``verify/``; and an existing directory or a
+    prospective one (an existing *file* on the path is a hard error).  Trailing
+    slashes are normalized by the caller, so ``docs/`` is the same root as
+    ``docs``.  Symlink targets are not resolved here: containment under the
+    project root is ``docs-fresh``'s job (it must never read outside it).
+    """
+    if not isinstance(value, str):
+        return f"must be a string, got {type(value).__name__}"
+    if not value:
+        return "must not be empty"
+    if "\x00" in value:
+        return "must not contain NUL"
+    if "\\" in value:
+        return "must use POSIX separators (no backslash)"
+    if value.startswith("/"):
+        return "must be relative, not absolute"
+    if value.startswith("~"):
+        return "must not start with '~' (no home expansion)"
+    normalized = value.rstrip("/")
+    if not normalized:
+        return "must not be empty"
+    parts = normalized.split("/")
+    if any(part in ("", ".") for part in parts):
+        return f"must not contain empty or '.' components: {value!r}"
+    if ".." in parts:
+        return f"must not contain '..': {value!r}"
+    if parts[0] in _DOCS_FORBIDDEN_FIRST:
+        return f"must not live under '{parts[0]}/'"
+    if any(part == ".git" for part in parts):
+        return f"must not contain a '.git' component: {value!r}"
+    candidate = Path(root)
+    for part in parts:
+        candidate = candidate / part
+        if candidate.exists() and not candidate.is_dir():
+            return f"must be a directory (existing or prospective), not a file: {normalized!r}"
+    return None
+
+
+def docs_policy(root: Path, *, strict: bool = False) -> dict[str, object]:
+    """The project's documentation policy, validated lazily (§3.1/§3.5).
+
+    Absent ``ARCH.md``/``kit-policy``/``docs`` returns the documented defaults
+    ``{"profile": "none", "roots": ["docs"]}``: documentation is optional until
+    a project opts into ``draft`` or ``release``.  The first ``kit-policy``
+    fence is read directly with the same parser as retention/freshness/lane --
+    *not* through :func:`read_kit_policy`, whose exact shape is frozen -- so a
+    broken docs block never affects retention/freshness/lane and vice versa.
+
+    ``profile`` is ``none``, ``draft`` or ``release``.  ``roots`` is a
+    non-empty list of safe relative POSIX directories (default ``["docs"]``):
+    trailing slashes are normalized and exact duplicates are removed; nested
+    or overlapping roots are rejected in *both* input orders (``docs`` +
+    ``docs/reference`` is ambiguous, whichever comes first).  ``docs`` is the
+    only GOV-2 root; ``documentation`` is allowed and explicitly non-GOV-2.
+    Unknown top-level/``docs`` keys are ignored.
+
+    Any invalid JSON/type/value raises :class:`PolicyError` when
+    ``strict=True`` and otherwise returns
+    ``{"profile": "invalid", "roots": [], "invalid": <reason>}`` -- never a
+    guessed policy.  This function only validates; it never scans or writes.
+    """
+    path = Path(root) / "ARCH.md"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return _docs_defaults()
+    except (OSError, UnicodeDecodeError) as exc:
+        return _docs_invalid(f"cannot read {path}: {exc}", strict=strict)
+    body = parse_fences(text).get(POLICY_FENCE)
+    if body is None:
+        return _docs_defaults()
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError as exc:
+        return _docs_invalid(
+            f"invalid 'kit-policy' JSON at line {exc.lineno} column {exc.colno}: {exc.msg}",
+            strict=strict,
+        )
+    if not isinstance(data, dict):
+        return _docs_invalid(
+            f"'kit-policy' body must be a JSON object, got {type(data).__name__}",
+            strict=strict,
+        )
+    if "docs" not in data:
+        return _docs_defaults()
+    docs = data["docs"]
+    if not isinstance(docs, dict):
+        return _docs_invalid(
+            f"'docs' must be a JSON object, got {type(docs).__name__}", strict=strict
+        )
+
+    errors: list[str] = []
+    profile = "none"
+    if "profile" in docs:
+        raw_profile = docs["profile"]
+        if not isinstance(raw_profile, str):
+            errors.append(
+                f"'docs.profile' must be a string, got {type(raw_profile).__name__}"
+            )
+        elif raw_profile not in DOCS_PROFILES:
+            errors.append(
+                f"'docs.profile' must be one of {list(DOCS_PROFILES)}, got {raw_profile!r}"
+            )
+        else:
+            profile = raw_profile
+
+    roots: list[str] = []
+    if "roots" not in docs:
+        roots = [DOCS_DEFAULT_ROOT]
+    else:
+        raw_roots = docs["roots"]
+        if not isinstance(raw_roots, list):
+            errors.append(
+                "'docs.roots' must be a list of relative POSIX paths, "
+                f"got {type(raw_roots).__name__}"
+            )
+        elif not raw_roots:
+            errors.append(
+                f"'docs.roots' must not be empty (the default is [{DOCS_DEFAULT_ROOT!r}])"
+            )
+        else:
+            base = Path(root)
+            for item in raw_roots:
+                problem = _docs_root_problem(base, item)
+                if problem is not None:
+                    errors.append(f"'docs.roots': {problem}")
+                    continue
+                normalized = item.rstrip("/")
+                if normalized not in roots:
+                    roots.append(normalized)
+            # Nested roots are ambiguous for docs-fresh (a page would belong to
+            # two roots): reject a strict prefix in either input order.
+            for position, first in enumerate(roots):
+                for second in roots[position + 1 :]:
+                    if second.startswith(first + "/") or first.startswith(second + "/"):
+                        errors.append(
+                            f"'docs.roots': {first!r} and {second!r} overlap "
+                            "(one is a prefix of the other; nested roots are ambiguous)"
+                        )
+
+    if errors:
+        return _docs_invalid("; ".join(errors), strict=strict)
+    return {"profile": profile, "roots": roots}
+
+
+# ---------------------------------------------------------------------------
 # Spec retention header (spec §3.3)
 # ---------------------------------------------------------------------------
 

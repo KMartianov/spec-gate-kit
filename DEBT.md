@@ -37,3 +37,19 @@ delivery promise is implied.
   worktrees skill.
 - **`optflow-seg`** — the kit does not install or edit into it; its
   `documentation/agents/workflow.md` and advisor rules remain authoritative.
+
+## Documentation (`docs-lifecycle-p0`, 0.8.0)
+
+- **`docs-fresh` consumer** — the checker is not wired into the gate, CI, or a
+  mandatory DoD; projects with `docs.profile=release` are its first manual
+  consumers.
+- **ADR rendering/content** — `docs-lint` checks existence of referenced ADRs
+  only; ADR body/template rendering and `docs-fresh` coverage of ADR content are
+  not implemented.
+- **Stable docs are human-authored** — no generation from a spec; `stable` means
+  pinned bytes, not DONE certification. Re-editing the spec requires a human to
+  update the page.
+- **`docs-lint` policy blindness** — it never reads `docs_policy` and never
+  requires a docs tree; policy/release expectations are `docs-fresh`'s job.
+- **`documentation/**` is non-GOV2** — opt-in working docs; only `docs/**` is
+  tool-immutable/human-only.
