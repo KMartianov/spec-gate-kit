@@ -77,8 +77,8 @@ optional, a contract is not. Exit 1 on any ERROR.
 # A docs reference is checked only when it is file-like: an extension and no
 # whitespace/placeholder magic (``< > * { }``).  A trailing punctuation mark is
 # not consumed because the match must end in an alphanumeric extension.
-ADR_REF_RE = re.compile(r"docs/adr/\d+-[A-Za-z0-9._\-]+\.md")
-DOCS_REF_RE = re.compile(r"(?<![\w/])docs/[A-Za-z0-9._/\-]*\.[A-Za-z0-9]+")
+ADR_REF_RE = re.compile(r"(?<![\w/.\-])docs/adr/\d+-[A-Za-z0-9._\-]+\.md")
+DOCS_REF_RE = re.compile(r"(?<![\w/.\-])docs/[A-Za-z0-9._/\-]*\.[A-Za-z0-9]+")
 
 
 def die(message: str, code: int = 1) -> None:

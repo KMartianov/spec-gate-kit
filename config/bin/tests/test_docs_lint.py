@@ -233,6 +233,26 @@ def test_placeholder_and_planned_paths_are_ignored(workdir: Path) -> None:
     assert "ERROR" not in result.stdout
 
 
+def test_docs_path_boundary_rejects_longer_components(workdir: Path) -> None:
+    """`agent-docs/...` and `project-docs/adr/...` are not `docs/...` tokens."""
+    root = make_project(workdir)
+    add_spec(
+        root,
+        "alpha",
+        adr_ref=None,
+        body=(
+            "See `agent-docs/guide.md` and `project-docs/adr/0001-x.md`.",
+        ),
+    )
+
+    result = run(root)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "[docs-path]" not in result.stdout
+    assert "ERROR" not in result.stdout
+    assert "[adr-reference]" in result.stdout  # absence WARNING, not the fake ADR
+
+
 def test_raw_template_placeholders_are_ignored(workdir: Path) -> None:
     """The shipped spec template itself lints clean: only the ADR WARNING."""
     root = make_project(workdir)

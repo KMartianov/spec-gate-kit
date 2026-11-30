@@ -5,6 +5,17 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/);
 версионирование — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.8.1] — 2026-11-30
+
+### Fixed
+- `docs-lint` path boundaries: `ADR_REF_RE`/`DOCS_REF_RE` no longer match a
+  `docs/...` substring inside `agent-docs/...` or `project-docs/adr/...`;
+  regression test added.
+
+### Docs
+- `DEBT.md` records the human hand-off for the kit’s own pre-0.8.0 `docs/**`
+  text; `docs/**` remains GOV-2.
+
 ## [0.8.0] — 2026-11-30
 
 Docs-lifecycle release: documentation is optional until a project opts in, the

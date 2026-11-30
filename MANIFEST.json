@@ -17,7 +17,7 @@
     "bin/docs-lint": {
       "mode": "0755",
       "pack": "core",
-      "sha256": "0322fb9af2e7645ca95188f958c97248176c5197139d9c320361679c38d8f35d",
+      "sha256": "4a358276faa0013231ce9a4dfe20b2effb461965680cce12e61ba06e81e0ce64",
       "source": "config/bin/docs-lint",
       "type": "file"
     },
@@ -417,7 +417,7 @@
   "kind": "source",
   "kit": {
     "name": "spec-gate-kit",
-    "version": "0.8.0"
+    "version": "0.8.1"
   },
   "schema_version": 2,
   "symlinks": {}

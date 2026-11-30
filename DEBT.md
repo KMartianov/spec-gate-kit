@@ -53,3 +53,8 @@ delivery promise is implied.
   requires a docs tree; policy/release expectations are `docs-fresh`'s job.
 - **`documentation/**` is non-GOV2** — opt-in working docs; only `docs/**` is
   tool-immutable/human-only.
+- **Kit docs hand-off (`docs-lifecycle-p0`, 0.8.0)** — the kit’s own `docs/**`
+  still describes the pre-0.8.0 behavior (four mandatory Diátaxis directories,
+  ADR-required, full `spec-new` tree). `docs/**` is GOV-2/human-only; a human
+  must update or explicitly accept the stale text. This is a hand-off, not an
+  agent task.
