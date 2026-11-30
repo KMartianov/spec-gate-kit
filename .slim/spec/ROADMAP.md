@@ -10,13 +10,13 @@
 
 | Slug | Состояние | Назначение |
 |---|---|---|
-| — | — | активных контрактов нет; следующий — `managed-supply-fix-p0` (draft ещё не создан) |
+| `managed-supply-fix-p0` | `draft` (design review @oracle/@council; ожидает human approve) | selection/verify/completeness, payload manifest, recovery/identity, install checks |
+| — | — | после неё — `worktree-lanes-p0` |
 
 ## Очередь
 
 | Slug | Назначение |
 |---|---|
-| `managed-supply-fix-p0` | MS-01/02/03: selection, verify kind, полнота source-манифеста |
 | `worktree-lanes-p0` | repo-scoped approvals, root-relative spec, namespaced evidence, lane-check |
 | `docs-lifecycle-p0` | `docs_profile` из `ARCH.md`, минимальный `spec-new`, docs-fresh только при потребителе |
 
