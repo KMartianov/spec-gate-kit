@@ -1,0 +1,16 @@
+{
+  "check": "docs-lifecycle-fix-p0-docs-lint",
+  "cmd": "nice -n 19 taskset -c 0,1 ionice -c3 python3 config/bin/docs-lint",
+  "exit_code": 0,
+  "started_at": "2026-11-30T17:20:10.388869+00:00",
+  "finished_at": "2026-11-30T17:20:10.491607+00:00",
+  "duration_s": 0.103,
+  "spec": ".slim/spec/docs-lifecycle-fix-p0.md",
+  "spec_sha256": "3c8bee83c8c3134bdbbb4bb92d085c115bcbe8bd82ce0294338b5c9c6e079e43",
+  "tail": "",
+  "git_head": "2ed370810c3025baf8125390a61d7b1f6ebabae1",
+  "tree_dirty": false,
+  "scope_sha256": "c5814c926c4785c830f0a6f7fb2ab55cd5e452d39d9918c89fc317cdb0bc6d8b",
+  "scope_digest_algo": "v2",
+  "scope_dirty": false
+}
