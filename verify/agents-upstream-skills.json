@@ -1,0 +1,16 @@
+{
+  "check": "agents-upstream-skills",
+  "cmd": "python3 config/tools/gov/check_portability.py skills",
+  "exit_code": 0,
+  "started_at": "2026-11-30T20:17:23.201676+00:00",
+  "finished_at": "2026-11-30T20:17:23.295014+00:00",
+  "duration_s": 0.093,
+  "spec": ".slim/spec/agents-upstream-sync-p0.md",
+  "spec_sha256": "0b923f97a30f0e5f5623f55e5c0db2beed1bd83bd72bce1a35dc3ed268af9d08",
+  "tail": "check_portability: skills: clean (4 kit-specific + 9 local skills; no OMOS bundled shadowing)\n",
+  "git_head": "e880f29dc9f56e447c4905fc933c32b893710491",
+  "tree_dirty": false,
+  "scope_sha256": "2b90ded75e97e2d1699fd8f65dd8ea8071c02915b7c674beb4139b237b11277c",
+  "scope_digest_algo": "v2",
+  "scope_dirty": false
+}
