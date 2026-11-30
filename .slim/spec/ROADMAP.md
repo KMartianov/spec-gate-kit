@@ -10,13 +10,13 @@
 
 | Slug | Состояние | Назначение |
 |---|---|---|
-| — | — | активных контрактов нет; следующая очередь — `docs-lifecycle-p0` |
+| `docs-lifecycle-p0` | `draft` (ожидает human approve; @council approve 2026-11-30) | docs.profile lazy, contract-only docs-lint, docs-free spec-new, docs-fresh + doc-meta |
 
 ## Очередь
 
 | Slug | Назначение |
 |---|---|
-| `docs-lifecycle-p0` | `docs_profile` из `ARCH.md`, минимальный `spec-new`, docs-fresh только при потребителе |
+| — | — |
 
 ## Архив
 
