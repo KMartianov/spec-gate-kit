@@ -1,0 +1,16 @@
+{
+  "check": "managed-supply-fix-p0-paths",
+  "cmd": "python3 config/tools/gov/check_portability.py paths",
+  "exit_code": 0,
+  "started_at": "2026-11-30T03:28:11.520381+00:00",
+  "finished_at": "2026-11-30T03:28:11.721761+00:00",
+  "duration_s": 0.201,
+  "spec": ".slim/spec/managed-supply-fix-p0.md",
+  "spec_sha256": "7a347bf19625396921b0e42e28b9d3e35cd955cb2999a798e9935b5b9d6e49a2",
+  "tail": "te-parity-p0-pytest.json [evidence-inactive]\nnote: verify/gate-parity-p0-ts.json [evidence-inactive]\nnote: verify/lifecycle-conflicts-p0-build.json [evidence-inactive]\nnote: verify/lifecycle-conflicts-p0-config.json [evidence-inactive]\nnote: verify/lifecycle-conflicts-p0-docs-lint.json [evidence-inactive]\nnote: verify/lifecycle-conflicts-p0-install.json [evidence-inactive]\nnote: verify/lifecycle-conflicts-p0-paths.json [evidence-inactive]\nnote: verify/lifecycle-conflicts-p0-pytest.json [evidence-inactive]\nnote: verify/lifecycle-conflicts-p0-ts.json [evidence-inactive]\nnote: verify/managed-supply-p0-build.json [evidence-inactive]\nnote: verify/managed-supply-p0-docs-lint.json [evidence-inactive]\nnote: verify/managed-supply-p0-install.json [evidence-inactive]\nnote: verify/managed-supply-p0-paths.json [evidence-inactive]\nnote: verify/managed-supply-p0-portability.json [evidence-inactive]\nnote: verify/managed-supply-p0-pytest.json [evidence-inactive]\nnote: verify/p0-portability-sprint-config.json [evidence-inactive]\nnote: verify/p0-portability-sprint-docs-lint.json [evidence-inactive]\nnote: verify/p0-portability-sprint-install.json [evidence-inactive]\nnote: verify/p0-portability-sprint-paths.json [evidence-inactive]\nnote: verify/p0-portability-sprint-pytest.json [evidence-inactive]\nnote: verify/p0-portability-sprint-ts.json [evidence-inactive]\nnote: verify/portable-evidence-paths-p0-docs-lint.json [evidence-inactive]\nnote: verify/portable-evidence-paths-p0-paths.json [evidence-inactive]\nnote: verify/portable-evidence-paths-p0-pytest.json [evidence-inactive]\nnote: verify/preflight-0-docs-lint.json [evidence-inactive]\nnote: verify/preflight-0-preflight.json [evidence-inactive]\nnote: verify/preflight-0-pytest.json [evidence-inactive]\nnote: verify/preflight-0-spec-status.json [evidence-inactive]\nnote: verify/preflight-0-wave-run.json [evidence-inactive]\ncheck_portability: paths: clean (100 informational note(s): '~/.config/opencode' occurrences and inactive/absent evidence)\n",
+  "git_head": "b18c69802d80d94d7e252a13a1cfa187af25fff4",
+  "tree_dirty": false,
+  "scope_sha256": "4319c98bce1688cb4bceadb2a659f0a229c31305486c471b5f84e743c87611a7",
+  "scope_digest_algo": "v2",
+  "scope_dirty": false
+}
