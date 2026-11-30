@@ -10,8 +10,7 @@
 
 | Slug | Состояние | Назначение |
 |---|---|---|
-| `freshness-hybrid-p0` | `draft` (ожидает human approve) | hybrid ancestry default; `ARCH.md` freshness.model hybrid/scope/head; optflow-seg precedence |
-| — | — | после неё — `managed-supply-fix-p0` |
+| — | — | активных контрактов нет; следующий — `managed-supply-fix-p0` (draft ещё не создан) |
 
 ## Очередь
 
@@ -25,6 +24,7 @@
 
 | Slug | Причина |
 |---|---|
+| `freshness-hybrid-p0` | завершён (DoD 9ff65ed; evidence commit d3d5bf2, DONE сохранился под hybrid); policy hybrid/scope/head, evidence v3 |
 | `gate-integrity-p0` | завершён (DoD HEAD 81329c4; fixes b8a8554/10230f5/81329c4); trust anchors, approval truthfulness, logical paths, DoD-id, wave-run/TOCTOU |
 | `lifecycle-conflicts-p0` | завершён (HEAD 3761e99); retire/aging/conflicts/drafts отгружены |
 | `managed-supply-p0` | завершён (HEAD 4b70189); манифест поставки отгружен |
