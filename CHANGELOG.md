@@ -5,6 +5,70 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/);
 версионирование — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.6.0] — 2026-11-30
+
+Managed-supply release: schema v2 payload-only manifests, selection from the
+installed manifest, strict installed-only `verify`, complete source builds,
+receipt/completeness checks, and recoverable updates. Gate/freshness/evidence
+are unchanged (freshness remains the 0.5.0 feature).
+
+### Added
+- **`kit.json`:** `name` identity; `core` includes `bin/**` (recursive);
+  `executable` stays `bin/*`; `project_owned` covers `.slim/**`, `.gitignore`,
+  `.github/**` (existing entries retained). Zero-match includes fail the build.
+- **Manifest schema v2:** source/installed payload-only (`kit`, `files`,
+  `symlinks`); installed adds `target.path`, `installed_at`, `selection`,
+  `local_overrides`, `source_manifest_sha256`; no `source`/`layout`.
+  `source_manifest_sha256` is the canonical receipt of the source payload.
+- **Selection/adopt:** default selection from the installed manifest (core on a
+  fresh target); `--select` is a one-shot filter (warning if it omits an
+  installed pack); unknown installed pack error points to
+  `adopt --select <known>`; adopt can detect packs from matching on-disk
+  source paths/type/hash/mode (empty unrelated `skills/` is not evidence); no
+  all-packs mode.
+- **Recovery/identity:** `--manage` drops an override and re-classifies
+  normally; `--replace` overwrites a conflict (and drops an override);
+  `--backup` is the only backup switch; plan is printed before writes; `--json`
+  apply is one `{plan,result}` object; state-dir must be a real directory;
+  target/name identity is checked (adopt rebinds `target.path` only); file↔dir
+  restructure is explicitly refused.
+- **Completeness/receipt:** `check_portability.py install` runs the deployed
+  `kit.py verify`, checks selected-set completeness (core+skills), compares the
+  canonical receipt, and independently hashes one file plus the executable bit;
+  without `install.sh` in the target it reports “not applicable”.
+- **State self-ignore:** `.spec-gate-kit/.gitignore` = `*`, written before the
+  installed manifest.
+
+### Changed
+- `kit.py verify` now accepts only an **installed** manifest: kind,
+  `target.path`, payload and non-empty manifest-internal name; a source manifest
+  is refused (exit 2). `plan`/`apply`/`adopt` additionally compare `kit.json`
+  identity; `--manifest` is an assertion against a fresh build, not a second
+  source.
+- v1 **installed** manifests remain readable by plan/verify/adopt; a v1
+  **source** manifest is validator-readable only and requires `kit.py build`
+  before plan/apply; `build --check` on v1 source is not clean.
+- `--select` never narrows `installed.selection`; a fresh default updates
+  optional packs.
+- `install.sh` requires bash ≥ 4.4 (explicit guard); `--from-source` is removed;
+  `--empty-trash` is not implemented (unknown option); help/layout/reminder text
+  is current. `install.sh` is not shipped into targets.
+- Plugin registration is project-owned: the installer prints a reminder and
+  never edits the target `opencode.json`.
+- `VERSION`/README/AGENTS/orchestrator/CHANGELOG are `0.6.0`; `MANIFEST.json` is
+  schema v2 (58 entries at this snapshot; the count comes from `kit.py build`).
+
+### Deferred
+- **File↔directory restructure** — explicit refusal in 0.6.0; migration design
+  pending.
+- **Lockfile policy** — installed manifest is local state, not a lockfile.
+- **Napalm adapter** — external manifest/adapter needs its own ADR.
+- **`--empty-trash`** — trash retains pruned files.
+- **Concurrency / case-insensitive filesystems** — no lock and no case-folding
+  policy.
+- Worktree lanes, repo-scoped approvals, namespaced evidence and docs lifecycle
+  remain separate contracts. See `DEBT.md`.
+
 ## [0.5.0] — 2026-11-30
 
 Freshness-релиз: под default `hybrid` `DONE` больше не привязан к literal

@@ -8,8 +8,10 @@
 #   bash install.sh --target DIR [--inspect|--json]
 #   bash install.sh --target DIR --apply [--select core,skills] [--backup]
 #   bash install.sh --target DIR --verify
-#   bash install.sh --target DIR --adopt [--replace PATH|--keep-local PATH]
+#   bash install.sh --target DIR --adopt [--replace PATH|--keep-local PATH|--manage PATH]
 #   bash install.sh --help
+#
+# Requires bash >= 4.4 (empty-array expansion under `set -u`), Python >= 3.11.
 #
 # Exit codes: 0 clean, 1 plan has changes (nothing written), 2 blocked/conflict,
 # 3 partial apply failure (manifest not written).
@@ -26,34 +28,48 @@ Usage:
   bash install.sh --target DIR [--inspect|--json]
   bash install.sh --target DIR --apply [--select core,skills] [--backup]
   bash install.sh --target DIR --verify
-  bash install.sh --target DIR --adopt [--replace PATH|--keep-local PATH]
+  bash install.sh --target DIR --adopt [--replace PATH|--keep-local PATH|--manage PATH]
   bash install.sh --help
 
 Actions:
   (default) / --inspect   print the plan; never writes
   --apply                 write a clean plan; conflicts require --replace or --keep-local
-  --verify                compare target with the installed manifest
-  --adopt                 explicit migration when no installed manifest exists
+  --verify                compare target with the installed manifest (installed kind only)
+  --adopt                 explicit migration when the installed manifest is missing/broken
 
 Options:
   --target DIR            destination directory (required)
-  --select LIST           packs to manage, e.g. core,skills (default: core)
-  --replace PATH          overwrite one conflicting target path (repeatable)
+  --select LIST           one-shot pack filter for this run, e.g. core,skills
+                          (default: the installed manifest's selection; core on a
+                          fresh target; --select never narrows what is recorded)
+  --manage PATH           undo --keep-local: classify PATH as managed again
+  --replace PATH          overwrite one conflicting target path (repeatable);
+                          on a local override it drops the override and writes the kit
   --keep-local PATH       stop managing one path and record it as a local override
-  --backup                keep <path>.bak before replacing
+  --backup                keep <path>.bak before overwriting (only with --replace/--manage)
   --prune                 move removed managed files to .spec-gate-kit/trash/
   --strict                report extra files under managed roots as errors
-  --json                  machine-readable plan/verify output
-  --manifest FILE         explicit source manifest (default: <kit>/MANIFEST.json)
+  --json                  machine-readable output (apply emits one {plan,result} object)
+  --manifest FILE         source manifest asserted against a fresh build
+                          (default: <kit>/MANIFEST.json; it is not a second source)
   --source-root DIR       explicit kit source root (default: this directory)
   -h, --help              show this help
 
-Safety:
-  * project-owned files (AGENTS.md, ARCH.md, .slim/spec/**, verify/**, docs/**,
-    data/**, machine JSON) are never written or removed by this installer;
-  * a local edit is never overwritten automatically;
-  * the installed manifest is written last; a partial apply leaves the old one.
+Layout of the installed target: plugins/, bin/**, tools/gov/, command/,
+templates/, .spec-gate-kit/manifest.json (schema v2, kind=installed).
+Optional packs add skills/** (skills) and oh-my-opencode-slim/** (agents);
+only the selected packs are written.
 
+Safety:
+  * project-owned files (AGENTS.md, ARCH.md, README.md, VERSION, .slim/**,
+    .gitignore, .github/**, verify/**, docs/**, data/**, machine JSON) are never
+    written or removed by this installer;
+  * a local edit is never overwritten automatically;
+  * the installed manifest is written last; a partial apply leaves the old one;
+  * registering the plugin in the receiving project's opencode.json is
+    project-owned: this installer only prints a reminder, it never edits it.
+
+Requires bash >= 4.4 and Python >= 3.11.
 Exit codes: 0 clean, 1 plan has changes (nothing written), 2 blocked/conflict,
 3 partial apply failure (manifest not written).
 EOF
@@ -62,6 +78,14 @@ EOF
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   usage
   exit 0
+fi
+
+# Bash 4.4 floor: `${EXTRA[@]}` on an empty array is an unbound-variable error
+# under `set -u` before 4.4. Guard explicitly instead of claiming 3.2 support.
+if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ] \
+  || { [ "${BASH_VERSINFO[0]:-0}" -eq 4 ] && [ "${BASH_VERSINFO[1]:-0}" -lt 4 ]; }; then
+  echo "install.sh: error: bash >= 4.4 required, found ${BASH_VERSION:-unknown}" >&2
+  exit 2
 fi
 
 if [ ! -f "$KIT" ]; then
@@ -112,11 +136,19 @@ while [ "$#" -gt 0 ]; do
       need_value "$@"; EXTRA+=("--select" "$2"); shift 2 ;;
     --select=*)
       EXTRA+=("--select" "${1#*=}"); shift ;;
+    --manage)
+      need_value "$@"; EXTRA+=("--manage" "$2"); shift 2 ;;
+    --manage=*)
+      EXTRA+=("--manage" "${1#*=}"); shift ;;
     --replace)
       need_value "$@"; EXTRA+=("--replace" "$2"); shift 2 ;;
+    --replace=*)
+      EXTRA+=("--replace" "${1#*=}"); shift ;;
     --keep-local)
       need_value "$@"; EXTRA+=("--keep-local" "$2"); shift 2 ;;
-    --backup|--prune|--strict|--from-source)
+    --keep-local=*)
+      EXTRA+=("--keep-local" "${1#*=}"); shift ;;
+    --backup|--prune|--strict)
       EXTRA+=("$1"); shift ;;
     --manifest)
       need_value "$@"; MANIFEST="$2"; MANIFEST_EXPLICIT=1; shift 2 ;;
@@ -153,5 +185,10 @@ fi
 if [ -n "$MANIFEST" ]; then
   ARGS+=("--manifest" "$MANIFEST")
 fi
+# Safe empty-array expansion (bash >= 4.4, guarded above): never append an
+# unquoted empty word.
+if [ "${#EXTRA[@]}" -gt 0 ]; then
+  ARGS+=("${EXTRA[@]}")
+fi
 
-exec python3 "$KIT" "${ARGS[@]}" "${EXTRA[@]}"
+exec python3 "$KIT" "${ARGS[@]}"

@@ -1,6 +1,6 @@
 # spec-gate-kit — переносимый комплект управления спецификациями для OpenCode
 
-**Версия `0.5.0` · состояние контрактов — `config/bin/spec-status` · ревизии — `git log`**
+**Версия `0.6.0` · состояние контрактов — `config/bin/spec-status` · ревизии — `git log`**
 
 **Что это.** Самодостаточный набор механики «запрета кода без одобренной
 спецификации» для агентных сессий OpenCode: плагин Zero-Code Gate, CLI жизненного
@@ -25,17 +25,18 @@
 | Путь | Роль | Содержимое |
 |---|---|---|
 | `config/` | source managed-поставки | CLI, плагин, тесты, снапшоты, шаблоны, доктрина; какие именно файлы ставятся — `kit.json` (см. ниже) |
-| `kit.json` | логические packs поставки | `core`, `skills`, `agents`; `project_owned`; `executable` |
-| `MANIFEST.json` | source-манифест | SHA-256/type/mode 58 файлов; детерминирован; проверяется `kit.py build --check` |
+| `kit.json` | логические packs поставки | `core` (`bin/**`), `skills`, `agents`; `project_owned` (`.slim/**`, `.gitignore`, `.github/**`); `executable ["bin/*"]` |
+| `MANIFEST.json` | source-манифест schema v2 | payload-only (`files`/`symlinks`), без `source`/`layout`; число файлов считает `kit.py build` (на этом снимке 58); проверяется `kit.py build --check` |
 | `docs/` | доктрина и заметки | ADR `0000…0004`, Diátaxis-квадранты (`tutorials/`, `how-to/`, `reference/`, `explanation/`), `guides/`, `notes/`, `SPEC-OpenCode-Hardening.md` — **human-owned (GOV-2)** |
 | `research/` | исследовательские материалы + симуляция `research/sim/` | `M1…M4`, `S1…S6`, `SYNTHESIS.md`, `sim/` (скрипты + результаты) |
 | `.slim/spec/` | контракты самого кита, `notes/`, `archive/` | активные и архивные контракты — `config/bin/spec-status --brief`; очередь и назначение — `.slim/spec/ROADMAP.md` (индекс, не контракт); `notes/` — аудит |
 | `verify/` | DoD-evidence прогонов (`<id>.json`, schema v3) | **доказательство, не мусор**; число файлов не фиксируется |
 | `examples/` | сквозные примеры контрактов | `minimal/` (см. `examples/README.md`) |
-| `VERSION` | semver кита | `0.5.0` |
+| `VERSION` | semver кита | `0.6.0` |
 | `CHANGELOG.md` | история изменений | Keep a Changelog |
-| `install.sh` | managed-supply installer: plan / apply / verify / adopt | plan по умолчанию; см. §3 |
-| `.github/workflows/ci.yml` | CI: pytest + `node --test` + manifest + чекеры | см. §3 |
+| `DEBT.md` | отложенный supply-долг | file↔dir, lockfile, Napalm adapter, `--empty-trash`, concurrency, case-insensitive paths |
+| `install.sh` | managed-supply installer: plan / apply / verify / adopt | bash ≥ 4.4; plan по умолчанию; см. §3 |
+| `.github/workflows/ci.yml` | CI: pytest + `node --test` + manifest + чекеры + `install` + install-smoke | см. §3 |
 | `.gitignore` | игнор кэшей (`__pycache__/`, `.pytest_cache/`, `.serena/`, `.spec-gate-kit/`) | `verify/**` **не** игнорируется — см. §5 |
 | `.serena/` | локальный кэш serena MCP | не трекается (gitignored) |
 
@@ -58,24 +59,25 @@ LOC здесь не фиксируются (они гниют): `wc -l <path>` �
 | `config/bin/wave-run` | Волна по контрактам; `--execute` гоняет representative через sibling `dod-run`, затем пишет member evidence v3 с guard; store фиксирован |
 | `config/bin/gate-off`, `config/bin/gate-on` | Локальный escape hatch (`<root>/.slim/GATE-OFF`) — только человеку |
 | `config/bin/spec_scope.py` | `scope`/glob, strict `dod` ids, `approval_conflicts`, единый `evidence_state`; `freshness_model`, `scope_digest`, `scope_dirty`, `is_ancestor` |
-| `config/tools/gov/check_portability.py` | Исполняемый чекер портируемости: `paths` / `config` / `install` (stdlib) |
-| `config/tools/gov/kit.py` | CLI managed supply: `build/plan/apply/verify/adopt`, exit 0/1/2/3 |
-| `config/tools/gov/kit_manifest.py` | Манифест, классификация, path safety, atomic apply, manifest last |
+| `config/tools/gov/check_portability.py` | Исполняемый чекер портируемости: `paths` / `config` / `install` (stdlib); `install` = target `kit.py verify` + completeness + receipt + independent hash |
+| `config/tools/gov/kit.py` | CLI managed supply: `build/plan/apply/verify/adopt`, schema v2; default selection from installed; `--select` one-shot; exit 0/1/2/3 |
+| `config/tools/gov/kit_manifest.py` | Payload-only schema v2, v1 legacy reader, selection/identity/state, atomic apply, manifest last |
 | `config/tools/gov/scope_vectors.json` | Вектор-кейсы glob-семантики `scope` |
 
-**Тесты CLI** — `config/bin/tests/*.py` (17 файлов; число строк не фиксируется):
+**Тесты CLI** — `config/bin/tests/*.py` (18 файлов; число строк не фиксируется):
 `test_audit_verify.py`, `test_docs_lint.py`, `test_dod_run.py`, `test_freshness.py`,
 `test_gate_marker.py`, `test_kit_install.py`, `test_kit_manifest.py`,
-`test_portable_paths.py`, `test_scope_parity.py`, `test_spec_approve.py`,
-`test_spec_new.py`, `test_spec_preflight.py`, `test_spec_retire.py`,
-`test_spec_revoke.py`, `test_spec_status.py`, `test_wave_run.py`,
-`test_wave_run_real_dod.py`.
+`test_kit_supply.py`, `test_portable_paths.py`, `test_scope_parity.py`,
+`test_spec_approve.py`, `test_spec_new.py`, `test_spec_preflight.py`,
+`test_spec_retire.py`, `test_spec_revoke.py`, `test_spec_status.py`,
+`test_wave_run.py`, `test_wave_run_real_dod.py`.
 
 Остальное в `config/`:
 `templates/{spec-template,adr-template,ARCH}.md`,
 `command/{spec-approve,spec-retire}.md` (слэш-команды TUI),
 `oh-my-opencode-slim/*_append.md` (10 ролей),
-`skills/{verification-planning,oh-my-opencode-slim}/SKILL.md`,
+`skills/**` (16 skill directories; `skills` pack),
+`oh-my-opencode-slim/*_append.md` (10 ролей; `agents` pack),
 `AGENTS.md` (доктрина), снапшоты `opencode.json`, `oh-my-opencode-slim.json`,
 `cli.json`, `tui.json`, `dcp.jsonc`. Снапшоты и `ARCH.md` — **project-owned**
 примеры/шаблоны, установщик их не ставит и не перезаписывает.
@@ -248,49 +250,85 @@ LOC здесь не фиксируются (они гниют): `wc -l <path>` �
 
 ## 3. Установка
 
-**Требования:** Python ≥ 3.11 (CLI — только stdlib). Node ≥ 22 нужен только
-для тестов гейта, не для установки.
+**Требования:** bash ≥ 4.4 (`install.sh` проверяет `BASH_VERSINFO` явно),
+Python ≥ 3.11. Node ≥ 22 нужен только для тестов гейта, не для установки.
 
 Установка — **managed supply** с манифестом. По умолчанию `install.sh` только
 показывает план и ничего не пишет.
 
 ```bash
-bash install.sh --help                                  # справка
-bash install.sh --target DIR                            # plan only (ничего не пишет)
-bash install.sh --target DIR --json                     # машиночитаемый план
-bash install.sh --target DIR --apply                    # записать чистый план
-bash install.sh --target DIR --verify                   # проверить дрейф
-bash install.sh --target DIR --adopt                    # явная миграция без манифеста
+bash install.sh --help
+bash install.sh --target DIR                          # plan only (ничего не пишет)
+bash install.sh --target DIR --json                   # машиночитаемый план
+bash install.sh --target DIR --apply                  # записать чистый план
+bash install.sh --target DIR --verify                 # target ↔ installed manifest
+bash install.sh --target DIR --adopt                  # явная миграция/rebind
 bash install.sh --target DIR --apply --select core,skills
-bash install.sh --target DIR --apply --backup
+bash install.sh --target DIR --apply --manage bin/spec-status
+bash install.sh --target DIR --apply --replace bin/spec-status --backup
 ```
 
-- **Managed** (ядро): `plugins/spec-gate.ts`, `bin/*`, `templates/**`,
-  `command/**`, `tools/gov/**`; при выборе — `skills/**` и
-  `oh-my-opencode-slim/*.md`.
-- **Project-owned** (никогда не пишутся и не удаляются): `AGENTS.md`, `ARCH.md`,
-  `PROJECT.md`, `.slim/spec/**`, `verify/**`, `docs/**`, `documentation/**`,
-  `data/**`, `.agent/**`, `.slim/drafts/**`, `opencode.json`,
-  `oh-my-opencode-slim.json`, `cli.json`, `tui.json`, `dcp.jsonc`.
-- Installed-манифест: `<target>/.spec-gate-kit/manifest.json`; source-манифест —
-  `MANIFEST.json` в корне кита.
-- Конфликт локальной правки **не затирается**: нужен `--replace PATH` или
-  `--keep-local PATH`. `--backup` сохраняет `<path>.bak`.
-- Манифест пишется **последним**; при сбое старый манифест остаётся, а
-  `--inspect` покажет частичное состояние.
-- `.slim/spec/`, `README.md` и `VERSION` в target больше не копируются: это не
-  managed core. Контракты кита не утекают в принимающий проект.
+- **Selection.** Default — `selection` из installed-манифеста (`core` на чистом
+  target). `--select` — **one-shot filter** этого запуска: он не сужает
+  записанный `selection`, а warning сообщает, какой installed pack исключён.
+  Неизвестный installed pack — explicit error с восстановлением
+  `adopt --select <known>`; «все packs» не добавляются.
+- **Manifest schema v2.** Source и installed — payload-only; installed
+  добавляет `target.path`, `installed_at`, `selection`, `local_overrides`,
+  `source_manifest_sha256`; полей `source`/`layout` нет. v1 **installed**
+  читается как legacy; v1 **source** требует `kit.py build` до plan/apply, а
+  `verify` source-манифест отвергает (exit 2).
+- **Verify.** `kit.py verify` сравнивает target только с **installed**
+  манифестом: `kind=installed`, `target.path`, payload и непустое `name`.
+  Receipt/completeness он не доказывает — это делает
+  `check_portability.py install`.
+- **Filtered apply.** `apply --select core` обновляет только core; уже
+  установленные невыбранные packs остаются на старых bytes, а
+  `source_manifest_sha256` — это digest **снимка source**, не per-run applied
+  set. Warning перечисляет исключённые packs; обычный `apply` без `--select`
+  дообновляет их и сходится. `check_portability install` (core+skills) ловит
+  неполный target.
+- **Plan/apply/adopt.** `plan` печатает план до записи; `apply` пишет только
+  чистый план и манифест **последним**; `--json` для apply — один объект
+  `{plan, result}`. Plan/apply/adopt сверяют identity с `kit.json` (`name`,
+  `target.path`; `adopt` перебиндивает target); `--manifest` — assertion против
+  fresh build, не второй source. State-dir `.spec-gate-kit` должен быть реальным
+  каталогом (symlink/файл — hard error); `.spec-gate-kit/.gitignore` = `*`
+  пишется до манифеста. File→dir restructure — explicit refusal.
+- **Adopt.** Selection берётся из installed, если он читается; иначе packs
+  **доказанные на диске** совпадающим source-путём/типом/hash/mode (пустой
+  посторонний `skills/` не детектируется); неоднозначность требует `--select`.
+  Unknown installed pack: `adopt --select <known>` убирает его из selection, а
+  его файлы записывает в `local_overrides` (ничего не удаляет).
+- **Overrides.** `--keep-local PATH` записывает override; `--manage PATH`
+  снимает override и делает normal re-classification (restore/clean/upgrade/
+  conflict-local); `--replace PATH` перезаписывает конфликт, а на override —
+  снимает override и пишет payload. `--backup` сохраняет `<path>.bak` перед
+  перезаписью; без этого флага backup не создаётся. «force» нет. `--prune`
+  переносит removed в `.spec-gate-kit/trash/`, `--strict` считает лишние файлы
+  под managed roots ошибкой.
+- **Managed layout.** `plugins/`, `bin/**` (рекурсивно; executable — `bin/*`,
+  вложенные библиотеки `0644`), `tools/gov/`, `command/`, `templates/`,
+  `.spec-gate-kit/manifest.json` (schema v2). Опциональные packs добавляют
+  `skills/**` (`skills`) и `oh-my-opencode-slim/**` (`agents`); ставятся
+  только выбранные. `install.sh` в target **не** поставляется.
+- **Project-owned** (никогда не пишутся/не удаляются): `AGENTS.md`, `ARCH.md`,
+  `PROJECT.md`, `README.md`, `VERSION`, `.slim/**`, `verify/**`, `docs/**`,
+  `documentation/**`, `data/**`, `.agent/**`, `.gitignore`, `.github/**`,
+  `opencode.json`, `oh-my-opencode-slim.json`, `cli.json`, `tui.json`,
+  `dcp.jsonc`. `.spec-gate-kit/**` — self-ignore, не managed payload.
+- **`--from-source` удалён**, `--empty-trash` в 0.6.0 не реализован (unknown
+  option; см. `DEBT.md`). `check_portability.py install` запускает deployed
+  `kit.py verify`, проверяет completeness (core+skills), receipt и независимый
+  hash; без `install.sh` в target — «not applicable».
+- **Регистрация плагина — project-owned.** Установщик печатает напоминание, но
+  **не** редактирует `opencode.json` принимающего проекта; после установки —
+  рестарт OpenCode.
 
-После установки — **рестарт OpenCode** (плагины и MCP читаются на старте процесса):
-
-```bash
-bash install.sh --target <target> --verify
-python3 -m pytest config/bin/tests -q          # из кита; dev-тесты не ставятся
-node --test config/plugins/__tests__/spec-gate.test.ts
-```
-
-CI (`.github/workflows/ci.yml`) на push/PR гоняет pytest, node-тесты,
-`kit.py build --check`, `docs-lint`, portability и install-smoke.
+CI (`.github/workflows/ci.yml`) гоняет pytest, node-тесты, `kit.py build
+--check`, `docs-lint`, portability `config`/`paths`, read-only
+`spec-preflight`, `check_portability.py install` (temp target, receipt и
+completeness) и install-smoke (`install.sh` plan/apply/verify).
 
 ---
 
@@ -303,10 +341,10 @@ CI (`.github/workflows/ci.yml`) на push/PR гоняет pytest, node-тест�
 | `файл:line` | Что заменить |
 |---|---|
 | `config/command/spec-approve.md:9` | Абсолютный путь в `!`-строке TUI-команды — на путь целевой машины. **Правит только человек**: файл лежит в `deny`-зоне `config/command/**`, агент писать в него не вправе (GOV-2). |
-| `config/AGENTS.md:527,529` | Пути Python-окружения (`~/ml_base/.venv`, `uv pip …`) |
-| `config/AGENTS.md:530,532` | Локальные проекты/conda (`~/Projects/…`, `~/.conda/envs/…`) |
-| `config/AGENTS.md:349-360` | Таблица моделей/ролей (`opencode-go/*`) и их варианты |
-| `config/AGENTS.md:403-407` | Таблица councillors (`@council`) |
+| `config/AGENTS.md:566,568` | Пути Python-окружения (`~/ml_base/.venv`, `uv pip …`) |
+| `config/AGENTS.md:569,571` | Локальные проекты/conda (`~/Projects/…`, `~/.conda/envs/…`) |
+| `config/AGENTS.md:352-363` | Таблица моделей/ролей (`opencode-go/*`) и их варианты |
+| `config/AGENTS.md:406-410` | Таблица councillors (`@council`) |
 | `config/opencode.json:5` | `permission.external_directory` (`*` deny, `~/Projects/**`, `/tmp/opencode/**`) — под вашу машину. Каталоги живой конфигурации OpenCode сюда добавлять **нельзя**. |
 | `config/opencode.json:318` | MCP `serena` (`command`) — бинарь берётся из `$PATH` |
 | `config/opencode.json:329` | MCP `jupyter` (`JUPYTER_URL`, `JUPYTER_TOKEN`) |
@@ -361,9 +399,12 @@ policy. Решение и формула зафиксированы в
 `docs/**` не создавался.
 
 **Не решено (честно).**
-- **Worktree/manifest — вне 0.5.0.** Worktree lanes, repo-scoped approvals,
-  namespaced evidence (`verify/<slug>/<id>.json`) и manifest selection/verify
-  (`managed-supply-fix-p0`) этот релиз не меняет.
+- **Worktree — вне 0.6.0.** Worktree lanes, repo-scoped approvals и namespaced
+  evidence (`verify/<slug>/<id>.json`) остаются отдельными контрактами;
+  `managed-supply-fix-p0` отгружен в 0.6.0.
+- **Supply debt — 0.6.0.** File→dir restructure (explicit refusal), lockfile
+  policy, Napalm adapter, `--empty-trash`, concurrency lock и case-insensitive
+  paths не реализованы; см. `DEBT.md`.
 - **F8 — политика `verify/**`.** Выбор tracked / untracked + `.gitignore` / внешнее
   артефакт-хранилище — отдельное продуктовое решение человека; контракт его не
   предрешает. Аудит 2026-10-02 рекомендует **tracked** (совпадает с `.gitignore`,
@@ -380,7 +421,7 @@ policy. Решение и формула зафиксированы в
 
 ## 6. Честные ограничения
 
-- Гейт даёт **трение и аудит-след**, не безопасность. 0.5.0 закрывает
+- Гейт даёт **трение и аудит-след**, не безопасность. 0.6.0 сохраняет
   **tool-path trust** для собственных якорей гейта: `write`/`edit`/MCP-writer
   больше не подменяют approval-запись, плагин, human-only CLI и audit-журнал
   (`trust-anchor`), а также не правят `GATE-OFF`/`ARCH.md` (`gate-control`). Но
@@ -389,14 +430,16 @@ policy. Решение и формула зафиксированы в
   shell по-прежнему можно. `docs/**` защищён от файловых инструментов (включая
   symlink alias), но не от shell. Для устойчивости к противнику нужна
   ОС-изоляция (`bwrap`, uid-split), а не ещё один слой паттернов.
-- **Hybrid freshness — не сертификация безопасности.** Модель требует git:
-  без git evidence stale (`VERIFY`). Rebase/squash/force-push меняет ancestry —
-  `X` перестаёт быть предком `HEAD`, evidence нужно перезапустить. `scope` —
-  project-policy override с известным риском research M4/H2, **не** заявление о
-  safety-equivalence глобальному cert. Same-uid и `bash` остаются вне гарантий.
-- **0.5.0 не чинит** worktree lanes, repo-scoped approvals, namespaced evidence
-  и manifest selection/verify (`managed-supply-fix-p0`). Это отдельные
-  контракты; здесь менялась freshness-модель и согласованность CLI.
+- **Hybrid freshness — 0.5.0, не сертификация безопасности.** Модель требует
+  git: без git evidence stale (`VERIFY`). Rebase/squash/force-push меняет
+  ancestry — `X` перестаёт быть предком `HEAD`, evidence нужно перезапустить.
+  `scope` — project-policy override с известным риском research M4/H2, **не**
+  заявление о safety-equivalence глобальному cert. Same-uid и `bash` остаются
+  вне гарантий.
+- **0.6.0 не трогает gate/freshness/evidence** и не реализует worktree lanes,
+  repo-scoped approvals, namespaced evidence или docs lifecycle. Supply-specific
+  долг (file→dir, lockfile, Napalm adapter, `--empty-trash`, concurrency,
+  case-insensitive) — в `DEBT.md`.
 - **Что гейт не держит.** Вложенный `.git` под gated root создаёт намеренную
   repo-границу и может работать как agent-writable off-switch (`findRoot`
   останавливается на `.git`); непокрытая конфигурация (`opencode.json`,

@@ -164,7 +164,7 @@
     "oh-my-opencode-slim/orchestrator_append.md": {
       "mode": "0644",
       "pack": "agents",
-      "sha256": "a5d459edebeff83addcf1fe847fae58b3346d5988c0f3b47c2c5113afb0bfec8",
+      "sha256": "73a75bf1218c9055c62ab6baf81871afbfa95bfa379386942179a357423298c2",
       "source": "config/oh-my-opencode-slim/orchestrator_append.md",
       "type": "file"
     },
@@ -381,21 +381,21 @@
     "tools/gov/check_portability.py": {
       "mode": "0644",
       "pack": "core",
-      "sha256": "390f1e7b1efc818bcf420e05523b8d44dbdf79e0b4ee8061b569b9d3bc07baf3",
+      "sha256": "dc8d16a29a438a85c8ae480053f57449b279a1671c88531ef17650894377fc17",
       "source": "config/tools/gov/check_portability.py",
       "type": "file"
     },
     "tools/gov/kit.py": {
       "mode": "0644",
       "pack": "core",
-      "sha256": "9eb0c1bd1e162755a3494a428b541a5903fdac429c416c4aa41678df50edab94",
+      "sha256": "820afa92c1ecac49f39117883f7b4f783ca059609c4001b2d4d046ee2170c228",
       "source": "config/tools/gov/kit.py",
       "type": "file"
     },
     "tools/gov/kit_manifest.py": {
       "mode": "0644",
       "pack": "core",
-      "sha256": "99fece202c51ab585cf8361c33d1418e526d14afc9008318dd17160a71d16cd8",
+      "sha256": "310df57810a65980c4669a422ca634f8d792ca417e963cb5389d5d6722dfe40f",
       "source": "config/tools/gov/kit_manifest.py",
       "type": "file"
     },
@@ -410,14 +410,8 @@
   "kind": "source",
   "kit": {
     "name": "spec-gate-kit",
-    "version": "0.5.0"
+    "version": "0.6.0"
   },
-  "manifest_note": "hashes confirm bytes, not authenticity",
-  "schema_version": 1,
-  "source": {
-    "commit": "febd6d0f7e9c22ecd753b652256f5c0fcc46a1d2",
-    "dirty": true,
-    "kind": "checkout"
-  },
+  "schema_version": 2,
   "symlinks": {}
 }

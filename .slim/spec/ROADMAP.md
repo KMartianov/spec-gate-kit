@@ -10,7 +10,7 @@
 
 | Slug | Состояние | Назначение |
 |---|---|---|
-| `managed-supply-fix-p0` | `draft` (design review @oracle/@council; ожидает human approve) | selection/verify/completeness, payload manifest, recovery/identity, install checks |
+| `managed-supply-fix-p0` | `approved` (human; реализация 0.6.0 в работе) | selection/verify/completeness, payload manifest, recovery/identity, install checks |
 | — | — | после неё — `worktree-lanes-p0` |
 
 ## Очередь

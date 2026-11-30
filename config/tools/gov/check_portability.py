@@ -51,13 +51,30 @@ Modes
     Model names, prompts and MCP lists are deliberately not checked.
 
 ``install``
-    Runs ``bash install.sh --target <mktemp -d> --apply`` (cwd = kit root) and
-    requires rc=0 plus the managed core (``plugins/``, ``bin/``, ``tools/gov/``,
-    ``command/``, ``templates/``) and ``.spec-gate-kit/manifest.json``.
-    The installed manifest is parsed and a couple of SHA-256 entries are
-    cross-checked against the actual bytes; ``bin/spec-status`` must be
-    executable.  The installer must not create ``.slim/`` or leak the kit's
-    contracts/approvals into the receiving project.  The temporary target is
+    Runs ``bash install.sh --target <mktemp -d> --select core,skills --apply``
+    (cwd = kit root) and then checks the result the way a receiving project
+    would:
+
+    * the default action is a read-only plan (exit 1, nothing written);
+    * the target layout is ``plugins/``, ``bin/``, ``tools/gov/``, ``command/``,
+      ``templates/`` and ``.spec-gate-kit/manifest.json``;
+    * ``<target>/tools/gov/kit.py verify --target <target>`` exits 0, i.e. the
+      deployed tree can verify itself against the installed manifest;
+    * the installed manifest is loaded with the kit's own validator (schema v1
+      legacy and schema v2 accepted; the writer is v2), the selected packs
+      (core + skills) are **complete** -- every fresh-source path of a selected
+      pack is recorded -- and its canonical receipt
+      (``source_manifest_sha256``) equals the fresh source payload digest;
+    * one file is hashed independently of the manifest and ``bin/spec-status``
+      carries the executable bit (there is deliberately no third verifier of
+      every hash: completeness + receipt + one spot check is the claim);
+    * the installer never creates ``.slim/`` nor leaks the kit's
+      contracts/approvals into the receiving project;
+    * ``--verify``, ``--adopt`` and the one-shot ``--select core`` smoke runs
+      still succeed and do not narrow the installed selection.
+
+    A deployed tree without ``install.sh`` (the installer is not shipped in
+    targets) reports ``not applicable`` and exits 0.  The temporary target is
     always removed.
 
 Only the Python standard library is used.
@@ -118,6 +135,8 @@ HUMAN_ONLY_CLIS = ("spec-approve", "spec-revoke", "gate-off", "gate-on")
 # --- install mode -----------------------------------------------------------
 
 INSTALL_SH = REPO_ROOT / "install.sh"
+#: Packs the portability install smoke asserts completeness for (spec §3.6).
+INSTALL_SELECTION = ("core", "skills")
 
 # --- evidence scan (contract portable-evidence-paths-p0 §3.1) ---------------
 
@@ -184,10 +203,10 @@ Modes (all read-only; the kit itself is never modified):
            code.  Only the machine-specific literal is hard.
   config   Validate the shipped opencode.json / oh-my-opencode-slim.json
            snapshots (external_directory hardening; agent bash maps).
-  install  Install into a temp target with install.sh and smoke-check it,
-           including the invariant that the target's .slim/spec/ is EMPTY.
+  install  Install core+skills into a temp target with install.sh, verify the
+           deployed tree, and check completeness + the canonical receipt.
 
-Exit status: 0 clean, 1 violation, 2 usage/environment error.
+Exit status: 0 clean (or not applicable), 1 violation, 2 usage/environment error.
 """
 
 PATHS_HELP = """Mode paths:
@@ -239,19 +258,35 @@ CONFIG_HELP = """Mode config:
 INSTALL_HELP = """Mode install:
     python3 <config>/tools/gov/check_portability.py install
 
-  Runs 'bash install.sh --target <mktemp -d>' (cwd = kit root) and requires:
+  Runs, from the kit checkout:
 
-    * install.sh exits 0;
-    * the target contains config/ (dir), README.md, VERSION, .slim/spec/
-      (dir);
-    * the target's VERSION is byte-identical to the kit's VERSION;
-    * .slim/spec/ in the target is EMPTY.
+      bash install.sh --target <mktemp -d>                  (read-only plan)
+      bash install.sh --target <tmp> --select core,skills --apply
 
-  The empty-.slim/spec/ invariant is deliberately stricter than the letter
-  of contract §3.2 (which requires only existence): the kit's contracts and
-  approvals must never leak into the receiving project, otherwise the
-  installer would silently impose the author's write mandates on it.
+  and then checks the installed target the way a receiving project would:
 
+    * layout: plugins/, bin/**, tools/gov/, command/, templates/ and
+      .spec-gate-kit/manifest.json (the installer is not shipped in targets);
+      selected optional packs add skills/** (skills) and
+      oh-my-opencode-slim/** (agents); the smoke selects core+skills;
+    * `python3 <target>/tools/gov/kit.py verify --target <target>` exits 0;
+    * the installed manifest loads through the kit's own validator (schema v1
+      legacy and schema v2 are accepted; the writer is v2, kind=installed);
+    * the selected packs (core + skills) are complete: every fresh-source path
+      of a selected pack is recorded in the installed manifest;
+    * the canonical receipt (source_manifest_sha256) equals the digest of the
+      fresh source payload;
+    * one file is hashed independently of the manifest and bin/spec-status is
+      executable;
+    * .slim/ is absent: the kit's contracts and approvals never leak into the
+      receiving project;
+    * the default plan writes nothing, and the --verify / --adopt /
+      --select core smoke runs do not narrow the installed selection.
+
+  There is deliberately no third verifier of every hash: completeness + the
+  receipt + one independent spot check is the whole claim.
+
+  A deployed tree without install.sh reports 'not applicable' and exits 0.
   The temporary target is always removed (success or failure).
 """
 
@@ -613,29 +648,174 @@ def _tail(text: str, limit: int = 1500) -> str:
     return stripped[-limit:]
 
 
-def _run_installer(target: Path) -> tuple[int | None, str]:
-    """Run ``bash install.sh --target target --apply``; rc=None on an OSError."""
+def _kit_manifest():
+    """The sibling ``kit_manifest`` module (stdlib only), imported lazily."""
+    gov_dir = str(_HERE.parent)
+    if gov_dir not in sys.path:
+        sys.path.insert(0, gov_dir)
+    import kit_manifest  # type: ignore[import-not-found]
+
+    return kit_manifest
+
+
+def _run_installer(target: Path, *action: str) -> tuple[int | None, str, str]:
+    """Run ``bash install.sh --target target ...``; rc=None on an OSError."""
     try:
         proc = subprocess.run(
-            ["bash", str(INSTALL_SH), "--target", str(target), "--apply"],
+            ["bash", str(INSTALL_SH), "--target", str(target), *action],
             cwd=str(REPO_ROOT),
             capture_output=True,
             text=True,
         )
     except OSError as exc:
-        return None, str(exc)
-    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+        return None, "", str(exc)
+    return proc.returncode, proc.stdout or "", proc.stderr or ""
+
+
+def _installed_layout_problems(target: Path) -> list[str]:
+    problems: list[str] = []
+    for rel in INSTALL_EXPECTED:
+        entry = target / rel
+        if rel in INSTALL_DIRS:
+            if not entry.is_dir():
+                problems.append(f"missing directory {rel}/")
+        elif not entry.is_file():
+            problems.append(f"missing file {rel}")
+    if (target / ".slim").exists():
+        problems.append(
+            ".slim/ was created; the installer must not leak the kit's "
+            "contracts/approvals into the receiving project"
+        )
+    bin_status = target / "bin" / "spec-status"
+    if bin_status.is_file() and not (bin_status.stat().st_mode & 0o111):
+        problems.append("bin/spec-status is not executable")
+    return problems
+
+
+def _deployed_verify_problem(target: Path) -> str | None:
+    """Run the deployed ``tools/gov/kit.py verify`` (spec §3.6)."""
+    kit_py = target / "tools" / "gov" / "kit.py"
+    if not kit_py.is_file():
+        return "missing tools/gov/kit.py; the deployed tree cannot verify itself"
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(kit_py), "verify", "--target", str(target)],
+            cwd=str(target),
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        return f"cannot run the deployed kit.py: {exc}"
+    if proc.returncode != 0:
+        return (
+            f"deployed kit.py verify exited {proc.returncode}: "
+            f"{_tail((proc.stdout or '') + (proc.stderr or ''))!r}"
+        )
+    return None
+
+
+def _manifest_problems(
+    km, target: Path, source: dict, installed: dict | None
+) -> list[str]:
+    """Completeness + receipt + one independent hash, never a third verifier."""
+    if installed is None:
+        return ["installed manifest is missing"]
+    problems: list[str] = []
+    schema = installed.get("schema_version")
+    if schema not in (1, 2):
+        problems.append(f"installed manifest schema_version {schema!r} is not 1 or 2")
+    if installed.get("kind") != "installed":
+        problems.append("installed manifest kind is not 'installed'")
+    if (
+        not isinstance(installed.get("kit"), dict)
+        or installed["kit"].get("name") != source.get("kit", {}).get("name")
+    ):
+        problems.append("installed manifest kit.name does not match the source kit")
+    try:
+        missing = km.completeness_problems(
+            source, installed, list(INSTALL_SELECTION)
+        )
+    except km.KitError as exc:
+        problems.append(f"cannot check completeness: {exc}")
+    else:
+        if missing:
+            shown = "; ".join(missing[:3])
+            more = f" (+{len(missing) - 3} more)" if len(missing) > 3 else ""
+            problems.append(f"selected packs are incomplete: {shown}{more}")
+    if schema == 2:
+        receipt = installed.get("source_manifest_sha256")
+        if receipt != km.source_manifest_digest(source):
+            problems.append(
+                "installed manifest source_manifest_sha256 does not match the "
+                "fresh source payload"
+            )
+    # One independently hashed file: the manifest is not its own witness.
+    rel = "plugins/spec-gate.ts"
+    path = target / rel
+    entry = installed.get("files", {}).get(rel)
+    if not isinstance(entry, dict):
+        problems.append(f"installed manifest has no entry for {rel}")
+    elif not path.is_file():
+        problems.append(f"missing {rel}")
+    elif entry.get("sha256") != hashlib.sha256(path.read_bytes()).hexdigest():
+        problems.append(f"independent hash mismatch for {rel}")
+    return problems
+
+
+def _install_smoke_problems(km, target: Path, installed: dict | None) -> list[str]:
+    """``--verify`` / ``--adopt`` / one-shot ``--select core`` (spec §3.6)."""
+    problems: list[str] = []
+    for action in (("--verify",), ("--adopt",)):
+        returncode, out, err = _run_installer(target, *action)
+        if returncode != 0:
+            problems.append(
+                f"install.sh {' '.join(action)} exited {returncode}: "
+                f"{_tail(out + err)!r}"
+            )
+    returncode, out, err = _run_installer(target, "--select", "core")
+    if returncode != 0:
+        problems.append(
+            f"install.sh --select core exited {returncode}: {_tail(out + err)!r}"
+        )
+    if "one-shot" not in err:
+        problems.append("--select core did not warn that it is a one-shot filter")
+    try:
+        after = km.load_installed(target)
+    except km.KitError as exc:
+        problems.append(f"installed manifest became unreadable after the smoke runs: {exc}")
+    else:
+        if (
+            after is not None
+            and installed is not None
+            and after.get("selection") != installed.get("selection")
+        ):
+            problems.append(
+                "--select core narrowed the installed selection; --select must be "
+                "a one-shot filter"
+            )
+    return problems
 
 
 def mode_install() -> int:
-    """Install into a temp target and smoke-check the result (contract §3.2/§3.4)."""
+    """Install into a temp target and verify the result (spec §3.6)."""
     if not INSTALL_SH.is_file():
-        print(f"install: {INSTALL_SH} not found; nothing to execute")
+        print(
+            "install: not applicable (install.sh is not shipped in a deployed "
+            "tree; run this mode from the kit checkout)"
+        )
+        print("check_portability: install: not applicable")
+        return EXIT_OK
+
+    km = _kit_manifest()
+    try:
+        source = km.build_source_manifest(REPO_ROOT)
+    except km.KitError as exc:
+        print(f"install: cannot build the fresh source manifest: {exc}")
         print("check_portability: install: FAIL (1 violation(s))")
         return EXIT_VIOLATION
 
     try:
-        target = Path(tempfile.mkdtemp(prefix="spec-gate-kit-install-"))
+        workdir = Path(tempfile.mkdtemp(prefix="spec-gate-kit-install-"))
     except OSError as exc:
         print(
             f"check_portability: install: environment error: cannot create a temp "
@@ -644,76 +824,61 @@ def mode_install() -> int:
         )
         return EXIT_ENV_ERROR
 
+    target = workdir / "target"
+    empty = workdir / "empty-target"
     problems: list[str] = []
     try:
-        returncode, output = _run_installer(target)
+        # The default action is a read-only plan: exit 1, no writes at all.
+        returncode, out, err = _run_installer(empty)
         if returncode is None:
             print(
                 f"check_portability: install: environment error: cannot run "
-                f"'bash {INSTALL_SH}': {output}",
+                f"'bash {INSTALL_SH}': {err}",
                 file=sys.stderr,
             )
             return EXIT_ENV_ERROR
-        if returncode != 0:
-            problems.append(f"install.sh exited {returncode}; output tail: {_tail(output)!r}")
-
-        for rel in INSTALL_EXPECTED:
-            entry = target / rel
-            if rel in INSTALL_DIRS:
-                if not entry.is_dir():
-                    problems.append(f"missing directory {rel}/")
-            elif not entry.is_file():
-                problems.append(f"missing file {rel}")
-
-        if (target / ".slim").exists():
+        if returncode != EXIT_VIOLATION:
             problems.append(
-                ".slim/ was created; the installer must not leak the kit's "
-                "contracts/approvals into the receiving project"
+                f"default plan exited {returncode} (expected 1: changes planned); "
+                f"output tail: {_tail(out + err)!r}"
             )
+        if empty.exists():
+            problems.append("the default plan wrote to the target; it must be read-only")
 
-        bin_status = target / "bin" / "spec-status"
-        if bin_status.is_file() and not (bin_status.stat().st_mode & 0o111):
-            problems.append("bin/spec-status is not executable")
+        selection = ",".join(INSTALL_SELECTION)
+        returncode, out, err = _run_installer(target, "--select", selection, "--apply")
+        if returncode != 0:
+            problems.append(
+                f"install.sh --select {selection} --apply exited {returncode}; "
+                f"output tail: {_tail(out + err)!r}"
+            )
+        else:
+            # Dependent assertions only make sense on a successful install.
+            problems.extend(_installed_layout_problems(target))
 
-        manifest_path = target / ".spec-gate-kit" / "manifest.json"
-        if manifest_path.is_file():
+            verify_problem = _deployed_verify_problem(target)
+            if verify_problem:
+                problems.append(verify_problem)
+
             try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-                problems.append(f"installed manifest is not valid JSON: {exc}")
-            else:
-                if not isinstance(manifest, dict):
-                    problems.append("installed manifest is not a JSON object")
-                else:
-                    if manifest.get("schema_version") != 1:
-                        problems.append("installed manifest schema_version is not 1")
-                    if manifest.get("kind") != "installed":
-                        problems.append("installed manifest kind is not 'installed'")
-                    files = manifest.get("files")
-                    if not isinstance(files, dict):
-                        problems.append("installed manifest has no files map")
-                    else:
-                        for rel in ("plugins/spec-gate.ts", "bin/spec-status"):
-                            entry = files.get(rel)
-                            if not isinstance(entry, dict):
-                                problems.append(f"installed manifest has no entry for {rel}")
-                                continue
-                            actual = hashlib.sha256(
-                                (target / rel).read_bytes()
-                            ).hexdigest()
-                            if entry.get("sha256") != actual:
-                                problems.append(
-                                    f"installed manifest hash mismatch for {rel}"
-                                )
+                installed = km.load_installed(target)
+            except km.KitError as exc:
+                problems.append(f"installed manifest is not valid: {exc}")
+                installed = None
+            problems.extend(_manifest_problems(km, target, source, installed))
+            problems.extend(_install_smoke_problems(km, target, installed))
     finally:
-        shutil.rmtree(target, ignore_errors=True)
+        shutil.rmtree(workdir, ignore_errors=True)
 
     for problem in problems:
         print(f"install: {problem}")
     if problems:
         print(f"check_portability: install: FAIL ({len(problems)} violation(s))")
         return EXIT_VIOLATION
-    print("check_portability: install: clean (temp target removed)")
+    print(
+        "check_portability: install: clean "
+        f"(core+skills verified, receipt and completeness match; temp target removed)"
+    )
     return EXIT_OK
 
 

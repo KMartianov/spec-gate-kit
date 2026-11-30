@@ -20,8 +20,11 @@ Invariants covered (numbered as in the contract):
 12. remove-candidate is kept by default, ``--prune`` moves it to trash, modified is never deleted;
 13. mode-drift (755 -> 644) is fixed;
 14. an injected ``os.replace`` failure leaves no new manifest and reports partial;
-15. a project-owned path in the source supply is blocked;
-16. an unselected pack is not installed.
+15. ``--manifest`` is an assertion against a fresh build, not a second source;
+16. an unselected pack is not installed;
+17. the default selection is the installed manifest's selection (optional packs
+    update without ``--select``); ``--select`` is a one-shot filter;
+18. ``verify`` refuses a source manifest (exit 2), even a byte-identical copy.
 """
 
 from __future__ import annotations
@@ -47,11 +50,12 @@ ENV = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
 
 KIT_JSON = {
     "schema_version": 1,
+    "name": "spec-gate-kit",
     "packs": {
         "core": {
             "source": "config",
             "target": ".",
-            "include": ["bin/*", "plugins/*", "tools/gov/**", "templates/**"],
+            "include": ["bin/**", "plugins/*", "tools/gov/**", "templates/**"],
             "exclude": [
                 "bin/tests/**",
                 "**/__pycache__/**",
@@ -232,7 +236,12 @@ def test_empty_target_is_added_and_verify_is_clean(tmp_path: Path) -> None:
     again = apply(kit, target)
     assert again.returncode == 0
     assert "already clean" in again.stdout
-    assert manifest(target)["selection"] == ["core"]
+    installed = manifest(target)
+    assert installed["schema_version"] == km.MANIFEST_SCHEMA_VERSION
+    assert installed["kind"] == "installed"
+    assert installed["selection"] == ["core"]
+    assert "source_manifest_sha256" in installed
+    assert "source" not in installed  # payload-only: no v1 provenance block
 
 
 # ---------------------------------------------------------------------------
@@ -435,7 +444,8 @@ def test_broken_manifest_is_refused_until_adopt(tmp_path: Path) -> None:
     migrated = adopt(kit, target)
     assert migrated.returncode == 0, migrated.stdout + migrated.stderr
     assert "warning" in migrated.stderr  # the unusable baseline was reported
-    assert manifest(target)["schema_version"] == 1
+    assert manifest(target)["schema_version"] == km.MANIFEST_SCHEMA_VERSION
+    assert manifest(target)["selection"] == ["core"]
     assert verify(target).returncode == 0
 
 
@@ -452,9 +462,9 @@ def test_adopt_existing_copy_without_manifest(tmp_path: Path) -> None:
     copy = tmp_path / "copy"
     shutil.copytree(original, copy, symlinks=True)
     shutil.rmtree(copy / km.STATE_DIR)
-    for entry in (copy / "bin").iterdir():
-        if entry.is_file() and not entry.is_symlink():
-            os.chmod(entry, 0o644)
+    # Only one file loses its mode: the pack is still evidence-detected through
+    # bin/cli (matching bytes and mode), and the drifted mode is fixed on adopt.
+    os.chmod(copy / "bin" / "tool", 0o644)
 
     planned = plan(kit, copy)
     assert planned.returncode == 2
@@ -469,6 +479,8 @@ def test_adopt_existing_copy_without_manifest(tmp_path: Path) -> None:
     assert (copy / "bin" / "cli").read_text(encoding="utf-8") == local  # untouched
     assert mode_of(copy / "bin" / "tool") == 0o755  # identical bytes: mode fixed
     installed = manifest(copy)
+    assert installed["schema_version"] == km.MANIFEST_SCHEMA_VERSION
+    assert installed["selection"] == ["core"]  # no optional pack is added on adopt
     assert installed["local_overrides"] == ["bin/cli"]
     assert "bin/cli" not in installed["files"]
 
@@ -579,9 +591,12 @@ def test_apply_failure_writes_no_manifest(
     calls = {"count": 0}
 
     def flaky_replace(src, dst, *args, **kwargs):  # type: ignore[no-untyped-def]
-        calls["count"] += 1
-        if calls["count"] == 2:
-            raise OSError("injected os.replace failure")
+        # The state self-ignore is written first; count only payload writes so
+        # the injection still fails the second *file* replace.
+        if Path(dst).name != ".gitignore":
+            calls["count"] += 1
+            if calls["count"] == 2:
+                raise OSError("injected os.replace failure")
         return real_replace(src, dst, *args, **kwargs)
 
     monkeypatch.setattr(km.os, "replace", flaky_replace)
@@ -599,11 +614,11 @@ def test_apply_failure_writes_no_manifest(
 
 
 # ---------------------------------------------------------------------------
-# 15. project-owned path in the managed plan
+# 15. --manifest is an assertion against a fresh build, not a second source
 # ---------------------------------------------------------------------------
 
 
-def test_project_owned_path_in_manifest_is_blocked(tmp_path: Path) -> None:
+def test_manifest_assertion_mismatch_is_refused(tmp_path: Path) -> None:
     kit = make_kit(tmp_path)
     build(kit)
     target, _ = installed_copy(kit, tmp_path)
@@ -625,7 +640,9 @@ def test_project_owned_path_in_manifest_is_blocked(tmp_path: Path) -> None:
         cwd=kit,
     )
     assert planned.returncode == 2
-    assert "project-owned" in planned.stdout
+    assert "fresh build" in planned.stderr
+    assert "AGENTS.md" in planned.stderr
+    assert "project-owned" not in planned.stdout
 
 
 # ---------------------------------------------------------------------------
@@ -679,9 +696,93 @@ def test_selection_controls_which_packs_install(tmp_path: Path) -> None:
     assert not (target / "agents").exists()
     assert manifest(target)["selection"] == ["core", "skills"]
 
-    # Narrowing the selection later must not uninstall or forget the skills pack.
-    assert plan(kit, target, "--select", "core").returncode == 0
+    # --select is a one-shot filter: it warns and must not narrow the record.
+    narrowed = plan(kit, target, "--select", "core")
+    assert narrowed.returncode == 0, narrowed.stdout
+    assert "one-shot" in narrowed.stderr
     assert manifest(target)["selection"] == ["core", "skills"]
+
+    # After a kit update the default selection is the installed one: a plain
+    # apply (no --select) must update the optional pack (MS-01).
+    (kit / "config" / "skills" / "alpha" / "SKILL.md").write_text(
+        "alpha v2\n", encoding="utf-8"
+    )
+    build(kit)
+    planned = plan(kit, target)
+    assert planned.returncode == 1, planned.stdout
+    assert "upgrade" in planned.stdout
+    applied = apply(kit, target)
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert (target / "skills" / "alpha" / "SKILL.md").read_text(encoding="utf-8") == (
+        "alpha v2\n"
+    )
+    assert manifest(target)["selection"] == ["core", "skills"]
+
+
+def test_one_shot_filter_does_not_update_but_the_default_later_does(
+    tmp_path: Path,
+) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target = tmp_path / "target"
+    first = apply(kit, target, "--select", "core,skills")
+    assert first.returncode == 0, first.stdout + first.stderr
+
+    (kit / "config" / "skills" / "alpha" / "SKILL.md").write_text(
+        "alpha v2\n", encoding="utf-8"
+    )
+    build(kit)
+
+    # An explicit filter that omits skills must not touch it, and must warn.
+    filtered = apply(kit, target, "--select", "core")
+    assert filtered.returncode == 0, filtered.stdout + filtered.stderr
+    assert "one-shot" in filtered.stderr
+    assert (target / "skills" / "alpha" / "SKILL.md").read_text(encoding="utf-8") == "alpha\n"
+    assert manifest(target)["selection"] == ["core", "skills"]
+
+    # The very next default run (no --select) updates the stale optional pack.
+    plain = apply(kit, target)
+    assert plain.returncode == 0, plain.stdout + plain.stderr
+    assert (target / "skills" / "alpha" / "SKILL.md").read_text(encoding="utf-8") == (
+        "alpha v2\n"
+    )
+
+
+def test_verify_rejects_a_source_manifest(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target, _ = installed_copy(kit, tmp_path)
+
+    # Byte-identical payload copy of the *source* manifest in a tree without an
+    # installed manifest: verify must refuse it instead of reporting clean.
+    copy = tmp_path / "copy"
+    shutil.copytree(target, copy, symlinks=True)
+    shutil.rmtree(copy / km.STATE_DIR)
+    source_bytes = (kit / "MANIFEST.json").read_bytes()
+    (copy / "MANIFEST.json").write_bytes(source_bytes)
+
+    refused = verify(copy, "--manifest", str(copy / "MANIFEST.json"))
+    assert refused.returncode == 2, refused.stdout
+    assert "expected 'installed'" in refused.stderr
+    assert (copy / "MANIFEST.json").read_bytes() == source_bytes
+
+    # No installed manifest and no --manifest: a clean error, not a crash.
+    missing = verify(copy)
+    assert missing.returncode == 2
+    assert "manifest not found" in missing.stderr
+
+
+def test_cli_has_no_from_source_flag(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target = tmp_path / "target"
+    # --from-source was removed in 0.6.0: argparse must reject it (exit 2).
+    removed = run_kit(
+        "plan", "--target", str(target), "--source-root", str(kit), "--from-source",
+        cwd=kit,
+    )
+    assert removed.returncode == 2
+    assert "unrecognized arguments" in removed.stderr
 
 
 # ---------------------------------------------------------------------------

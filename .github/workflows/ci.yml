@@ -42,6 +42,12 @@ jobs:
       - name: Portability — paths (no author-home literal; blocking)
         run: python3 config/tools/gov/check_portability.py paths
 
+      - name: Pre-approval consensus lint (read-only)
+        run: python3 config/bin/spec-preflight --quiet
+
+      - name: Installer managed-supply verification (temp target)
+        run: python3 config/tools/gov/check_portability.py install
+
       - name: Installer smoke (plan, apply, verify)
         run: |
           set +e

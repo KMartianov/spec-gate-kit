@@ -1,12 +1,13 @@
 {
   "schema_version": 1,
+  "name": "spec-gate-kit",
   "packs": {
     "core": {
       "source": "config",
       "target": ".",
       "include": [
         "plugins/spec-gate.ts",
-        "bin/*",
+        "bin/**",
         "templates/**",
         "command/**",
         "tools/gov/**"
@@ -38,13 +39,14 @@
     "PROJECT.md",
     "README.md",
     "VERSION",
-    ".slim/spec/**",
+    ".slim/**",
     "verify/**",
     "docs/**",
     "documentation/**",
     "data/**",
     ".agent/**",
-    ".slim/drafts/**",
+    ".gitignore",
+    ".github/**",
     "opencode.json",
     "oh-my-opencode-slim.json",
     "cli.json",

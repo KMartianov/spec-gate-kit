@@ -322,7 +322,7 @@ an agent tool).
   and deliberately does **not** open `docs/**`.
 - **Rollback:** `rm ~/.config/opencode/plugins/spec-gate.ts` + restart.
 - **Honest limitation:** this is a **soft guardrail, not a security boundary**.
-  0.5.0 closes tool-path writes to the gate's trust anchors (`trust-anchor`) and
+  0.6.0 preserves the tool-path trust added in 0.4.1 for the gate's trust anchors (`trust-anchor`) and
   to `GATE-OFF`/`ARCH.md` (`gate-control`), and resolves logical+canonical paths
   so a symlink cannot dodge `docs/**` or the project root. But `bash`
   (`python -m *` is allowlisted), Code-Mode `execute` and the
@@ -333,12 +333,15 @@ an agent tool).
   written one. Hybrid freshness requires git: no git ⇒ `VERIFY`; rebase/squash/
   force-push changes ancestry, so evidence must be re-run. `scope` is a
   project-policy override (research M4/H2 risk), not a safety-equivalence claim.
-  Kernel-level read-only mounting belongs to the deferred oclab Stage 3. 0.5.0
-  does **not** implement worktree lanes, repo-scoped approvals, namespaced
-  evidence or manifest fixes. A nested `.git` under a gated root is an
-  intentional repo boundary and can act as an agent-writable off-switch
-  (`findRoot` stops at `.git`); unanchored config (`opencode.json`, `skills/**`,
-  `AGENTS.md`) is not a tool-gate anchor; `bash` remains the general bypass.
+  Kernel-level read-only mounting belongs to the deferred oclab Stage 3. 0.6.0
+  does **not** change gate/freshness/evidence and does **not** implement worktree
+  lanes, repo-scoped approvals, namespaced evidence or docs lifecycle; supply
+  debt (file↔dir, lockfile, Napalm adapter, `--empty-trash`, concurrency,
+  case-insensitive paths) is listed in `DEBT.md`. A nested `.git` under a gated
+  root is an intentional repo boundary and can act as an agent-writable
+  off-switch (`findRoot` stops at `.git`); unanchored config (`opencode.json`,
+  `skills/**`, `AGENTS.md`) is not a tool-gate anchor; `bash` remains the general
+  bypass.
 
 ## Agents
 
@@ -498,6 +501,42 @@ The deprecated, inert `.opencode/` pack was deleted; global skills live in
 | `cli.json` | CLI v2: plugins, diffs, session, animations |
 | `tui.json` | TUI plugin list |
 | `memory.jsonl` | Persistent knowledge graph for the `memory` MCP |
+
+## Managed supply (spec-gate-kit 0.6.0)
+
+`kit.json` is the single supply definition and `name` is the kit identity:
+`core` includes `bin/**` (recursive), `executable` is `bin/*` (nested
+`bin/lib/**` stay `0644`), and `project_owned` covers `.slim/**`, `.gitignore`,
+`.github/**` plus the machine config snapshots. `AGENTS.md`, `ARCH.md`,
+`README.md`, `VERSION` are project-owned too; the installer never writes them.
+
+- **Selection.** Default = installed manifest `selection` (`core` on a fresh
+  target). `--select` is a one-shot filter: it never narrows the recorded
+  selection, warns when it omits an installed pack, and an unknown installed
+  pack is an explicit error with `adopt --select <known>` recovery. There is no
+  "all packs" mode; `adopt` without a readable manifest detects packs only by
+  matching source path/type/hash/mode on disk (an unrelated empty `skills/` does
+  not count) and asks for `--select` when ambiguous.
+- **Manifests.** Schema v2 is payload-only: source has `schema_version`, `kind`,
+  `kit`, `files`, `symlinks`; installed adds `target.path`, `installed_at`,
+  `selection`, `local_overrides`, `source_manifest_sha256`. There is no
+  `source`/`layout` block. v1 **installed** remains readable; v1 **source**
+  requires `kit.py build`. `verify` accepts an installed manifest only and
+  checks `kind`, `target.path`, payload and non-empty `name`; it does not prove
+  the source. Plan/apply/adopt additionally check `kit.json` identity; receipt
+  and completeness are checked by `check_portability.py install`.
+- **Recovery.** `--manage PATH` drops a local override and re-classifies it
+  normally; `--replace PATH` overwrites a conflict (on an override it drops the
+  override); `--backup` is the only way to get `<path>.bak`. `plan` prints before
+  any write, `apply` writes the manifest last and emits `{plan, result}` with
+  `--json`; `.spec-gate-kit` must be a real directory with a `*` `.gitignore`.
+  A target/name mismatch is a hard error (adopt rebinds `target.path` only), and
+  file↔directory restructure is refused explicitly.
+- **Installer.** `install.sh` requires bash ≥ 4.4; default is a read-only plan.
+  `--from-source` is removed; `--empty-trash` is not implemented (unknown). The
+  deployed layout is `plugins/`, `bin/`, `tools/gov/`, `command/`, `templates/`,
+  `.spec-gate-kit/manifest.json`. Plugin registration stays project-owned: the
+  installer prints a reminder and never edits the target `opencode.json`.
 
 ## Resources
 
