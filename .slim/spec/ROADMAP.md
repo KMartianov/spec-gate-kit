@@ -18,6 +18,35 @@
 |---|---|
 | — | — |
 
+## Кандидаты (не контракты)
+
+> Кандидат — это не мандат и не обещание. Работа начинается только с отдельной
+> draft-спеки и человеческого approve. Приоритет предложен 2026-11-30 по итогам
+> 0.8.1 и проверки живого окружения.
+
+| Приоритет | Slug | Суть | Размер | Блокер |
+|---|---|---|---|---|
+| P0 | `selfhost-supply-p0` | Перевести живой `~/.config/opencode` на managed supply 0.8.1: backup, dry-run, adopt/replace, `install.sh --verify`, restart, smoke. Сейчас live plugin — 993 строки от 2026-09-28 против 1793 в ките; `docs-fresh`, `spec-preflight`, `wave-run`, `spec-retire`, `audit-verify` не установлены. | M | Бэкап и явное разрешение человека; локальные правки (`AGENTS.md`, `bin/docs-lint`) |
+| P0 | `pilot-adoption-p0` | Первый реальный пилот вне `optflow-seg`: установка, `spec-new`, approve, контракт, DoD, retire; отчёт о трении и список фиксов. | M | Человек выбирает проект и разрешает установку |
+| P1 | `evidence-namespace-p0` | `verify/<slug>/<id>.json` + dual-read legacy + copy-only миграция; обновить `spec-status`, `dod-run`, `wave-run`, `docs-lint`, `check_portability`, CI. Закрывает плоский store и cross-lane same-id. | L | — |
+| P1 | `supply-hardening-p0` | Блокировка параллельного `apply` (flock), `--empty-trash`, политика lockfile/`--frozen`, решение по case-insensitive FS. | M | — |
+| P1 | `lane-followups-p0` | `spec-preflight` читает lane policy; guard/cleanup для removed-lane legacy. | M | — |
+| P2 | `supply-restructure-p0` | File↔directory restructure: repair/миграция или формальное решение «не поддерживаем». | M/L | — |
+| P2 | `docs-assurance-p0` | `docs-fresh` в CI; optional DoD для `profile: release`; решение по ADR-контенту; убрать историческую P1-формулировку README (wave-дедуп уже есть). | S/M | — |
+| P2 | `release-1.0-p0` | Политика совместимости CLI/схем, deprecation, upgrade/uninstall, security-model statement, LICENSE, `ARCH.md` кита, финальная синхронизация docs. | M | Human docs/ARCH/LICENSE |
+| P3 | — | oclab HARD-субстрат (внешний, `research/OCLAB-REQUEST.md`), Napalm adapter (внешний ADR). | — | Внешние проекты |
+
+**Не делаем без смены threat model:** HMAC-подпись approvals, второй state-файл,
+R6-счётчик, full-suite-per-contract, scope-shallow/sampling как default,
+Windows/case-insensitive runtime (пока документируем как неподдерживаемое).
+
+## Человеческие задачи (не агент)
+
+1. `docs/**` — обновить pre-0.8.0 тексты (см. `DEBT.md`) или явно принять их.
+2. Выбрать пилотный проект (не `optflow-seg`) и разрешить установку.
+3. Решить судьбу 29 локальных коммитов: push/CI или оставить локально.
+4. `ARCH.md` кита и `LICENSE` — объявить политику и лицензию.
+
 ## Архив
 
 | Slug | Причина |
