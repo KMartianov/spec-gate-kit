@@ -1,0 +1,16 @@
+{
+  "check": "worktree-lanes-p0-preflight",
+  "cmd": "nice -n 19 taskset -c 0,1 ionice -c3 python3 config/bin/spec-preflight --spec worktree-lanes-p0",
+  "exit_code": 0,
+  "started_at": "2026-11-30T13:05:41.807297+00:00",
+  "finished_at": "2026-11-30T13:05:41.933877+00:00",
+  "duration_s": 0.127,
+  "spec": ".slim/spec/worktree-lanes-p0.md",
+  "spec_sha256": "ae87a85b07df8a4cc89d3eb7711b5812c78e975dfdf4483eedf9b503a042f014",
+  "tail": "",
+  "git_head": "119e85ef7e49b4a3219a5e46261a49297007d485",
+  "tree_dirty": false,
+  "scope_sha256": "fbe64eb297077ceb5aef1e70f42da0bb9217a1292932cfbfb6018112d2d288d8",
+  "scope_digest_algo": "v2",
+  "scope_dirty": false
+}
