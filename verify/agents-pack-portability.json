@@ -1,0 +1,16 @@
+{
+  "check": "agents-pack-portability",
+  "cmd": "python3 config/tools/gov/check_portability.py agents",
+  "exit_code": 0,
+  "started_at": "2026-11-30T18:57:58.065557+00:00",
+  "finished_at": "2026-11-30T18:57:58.152813+00:00",
+  "duration_s": 0.087,
+  "spec": ".slim/spec/agents-pack-sync-p0.md",
+  "spec_sha256": "c113108f602ee1a218cf91a7f3230511b89a6745eea2b63456dbf0e560240c84",
+  "tail": "check_portability: agents: clean (10 appends, orchestrator=2345 bytes)\n",
+  "git_head": "773d344c1120c4829aad1900e7c6ac45f82b0ab3",
+  "tree_dirty": false,
+  "scope_sha256": "ddb87d4adb0b36a04f7470fa0ac11f67bc2f2dbb8775b93908bda48762d17067",
+  "scope_digest_algo": "v2",
+  "scope_dirty": false
+}

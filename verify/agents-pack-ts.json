@@ -1,0 +1,16 @@
+{
+  "check": "agents-pack-ts",
+  "cmd": "node --test config/plugins/__tests__/spec-gate.test.ts",
+  "exit_code": 0,
+  "started_at": "2026-11-30T18:57:54.156913+00:00",
+  "finished_at": "2026-11-30T18:57:57.903753+00:00",
+  "duration_s": 3.747,
+  "spec": ".slim/spec/agents-pack-sync-p0.md",
+  "spec_sha256": "c113108f602ee1a218cf91a7f3230511b89a6745eea2b63456dbf0e560240c84",
+  "tail": "\n  ---\n  duration_ms: 173.5426\n  type: 'test'\n  ...\n# Subtest: 41. repoKey: main and lane agree; clone and subprojects differ; non-git falls back\nok 41 - 41. repoKey: main and lane agree; clone and subprojects differ; non-git falls back\n  ---\n  duration_ms: 157.805822\n  type: 'test'\n  ...\n# Subtest: 42. isLinkedWorktree: lane yes; main, submodule and --separate-git-dir no\nok 42 - 42. isLinkedWorktree: lane yes; main, submodule and --separate-git-dir no\n  ---\n  duration_ms: 279.127648\n  type: 'test'\n  ...\n# Subtest: 43. approvalScan: both stores, relative/absolute spec, repo-key wins, exact digest\nok 43 - 43. approvalScan: both stores, relative/absolute spec, repo-key wins, exact digest\n  ---\n  duration_ms: 72.145198\n  type: 'test'\n  ...\n# Subtest: 44. gate: a repo-key approval is visible in the lane; editing invalidates it\nok 44 - 44. gate: a repo-key approval is visible in the lane; editing invalidates it\n  ---\n  duration_ms: 93.765074\n  type: 'test'\n  ...\n# Subtest: 45. findRoot: a lane without .slim/spec is gated; a submodule stays a boundary\nok 45 - 45. findRoot: a lane without .slim/spec is gated; a submodule stays a boundary\n  ---\n  duration_ms: 295.49362\n  type: 'test'\n  ...\n# Subtest: 46. git identity: discovery env is scrubbed; nulls are not cached; successes are\nok 46 - 46. git identity: discovery env is scrubbed; nulls are not cached; successes are\n  ---\n  duration_ms: 99.861675\n  type: 'test'\n  ...\n# Subtest: 47. approvalDirs: repo-key first then legacy; non-git has a single store\nok 47 - 47. approvalDirs: repo-key first then legacy; non-git has a single store\n  ---\n  duration_ms: 53.654882\n  type: 'test'\n  ...\n# Subtest: 48. oracle P1: a subproject lane without any .slim/spec fails closed at the lane top\nok 48 - 48. oracle P1: a subproject lane without any .slim/spec fails closed at the lane top\n  ---\n  duration_ms: 90.173518\n  type: 'test'\n  ...\n1..48\n# tests 48\n# suites 0\n# pass 48\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 3673.128107\n",
+  "git_head": "773d344c1120c4829aad1900e7c6ac45f82b0ab3",
+  "tree_dirty": false,
+  "scope_sha256": "ddb87d4adb0b36a04f7470fa0ac11f67bc2f2dbb8775b93908bda48762d17067",
+  "scope_digest_algo": "v2",
+  "scope_dirty": false
+}
