@@ -7,7 +7,9 @@ description: Use when starting in an unfamiliar repository, needing a compact pr
 
 ## Overview
 
-`project-brief` is a read-only navigation CLI. It produces a compact project
+`project-brief` is an optional external read-only navigation CLI. If it is not
+installed, use the fallback: `rg`/`git grep` for raw occurrences and direct
+file reads for structure; do not invent a map. It produces a compact project
 map and answers structural questions:
 
 - `symbol NAME` — where a class/function/method is defined;
@@ -80,6 +82,9 @@ Do not use it to search raw text occurrences; use `rg`/`git grep`.
 - Python uses stdlib AST; test files are excluded from the symbol outline.
 
 ## Install
+
+`project-brief` is an external dependency of this skill; the kit does not
+install it. Install it in the project environment:
 
 ```sh
 uv tool install --editable /path/to/project-brief

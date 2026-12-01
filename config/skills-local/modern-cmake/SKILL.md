@@ -1,6 +1,6 @@
 ---
 name: modern-cmake
-description: Target-based modern CMake (3.20+, local 4.4.3) for C++17/20/23 projects. Use for CMakeLists.txt, CMakePresets.json, add_library/target_link_libraries, generator expressions, FetchContent, find_package config packages, CTest, install/export, and compile_commands.json for clangd.
+description: Target-based modern CMake (3.20+) for C++17/20/23 projects. Use for CMakeLists.txt, CMakePresets.json, add_library/target_link_libraries, generator expressions, FetchContent, find_package config packages, CTest, install/export, and compile_commands.json for clangd.
 ---
 
 # Modern CMake
@@ -9,7 +9,7 @@ description: Target-based modern CMake (3.20+, local 4.4.3) for C++17/20/23 proj
 
 Write CMake as a dependency graph of targets, not a pile of global variables. Every requirement (include dirs, standard, definitions, flags) belongs to a target and propagates transitively through usage requirements (`PUBLIC`/`INTERFACE`/`PRIVATE`). The result builds identically in-tree and via `find_package`.
 
-Local toolchain: **cmake 4.4.3**, **ninja 1.13.2**, **g++ 16.2.1**, **clang++ 22.1.8**. CMake 4.x rejects `cmake_minimum_required(VERSION <3.5)`; declare a real floor (`3.20`+).
+Check the project toolchain (`cmake`, `ninja`, compiler versions) before configuring. Current CMake releases reject `cmake_minimum_required(VERSION <3.5)`; declare a real floor (`3.20`+).
 
 ## When to Use
 
@@ -102,7 +102,7 @@ set_tests_properties(mathkit.vector mathkit.matrix
 
 ## CMakePresets.json
 
-Presets remove flag archaeology: everyone runs `cmake --preset asan`, not hand-typed caches. `version 6` needs CMake 3.25+ (fine on 4.4.3).
+Presets remove flag archaeology: everyone runs `cmake --preset asan`, not hand-typed caches. `version 6` needs CMake 3.25+.
 
 ```json
 {
@@ -127,7 +127,7 @@ Presets remove flag archaeology: everyone runs `cmake --preset asan`, not hand-t
   ],
   "testPresets": [
     { "name": "debug", "configurePreset": "debug",
-      "output": { "outputOnFailure": true }, "execution": { "jobs": 8, "stopOnFailure": false } }
+      "output": { "outputOnFailure": true }, "execution": { "jobs": 2, "stopOnFailure": false } }
   ]
 }
 ```
@@ -136,9 +136,9 @@ Typical loop:
 
 ```bash
 cmake --preset debug
-cmake --build --preset debug -j
+cmake --build --preset debug -j2
 ctest --preset debug
-cmake --preset asan && cmake --build --preset asan -j && ctest --test-dir build/asan --output-on-failure
+cmake --preset asan && cmake --build --preset asan -j2 && ctest --test-dir build/asan --output-on-failure
 ```
 
 `binaryDir` keys off `${presetName}`, so sanitizer and release trees never collide. Do **not** commit `build/`; do commit `CMakePresets.json`.
@@ -187,11 +187,11 @@ set_tests_properties(mathkit.smoke PROPERTIES
 ```
 
 ```bash
-ctest --test-dir build/debug -R mathkit --output-on-failure -j8
+ctest --test-dir build/debug -R mathkit --output-on-failure -j2
 ctest --test-dir build/debug --rerun-failed --output-on-failure   # or: -L unit
 ```
 
-`-j8` is fine on this laptop for small unit binaries; do not chain a multi-hour suite locally (cluster job).
+Use `-j2` (or the project's throttle wrapper) for small unit binaries; do not chain a multi-hour suite locally (cluster job).
 
 ## LSP / clangd
 
@@ -242,7 +242,7 @@ check_required_components(mathkit)
 ## Verification Checklist
 
 - [ ] `cmake --preset debug` configures without old-policy warnings
-- [ ] `cmake --build --preset debug -j` is clean; `-Werror` in release
+- [ ] `cmake --build --preset debug -j2` is clean; `-Werror` in release
 - [ ] `ctest --preset debug` passes; tests have `TIMEOUT`
 - [ ] `compile_commands.json` exists and clangd resolves symbols
 - [ ] A consumer can `find_package(... CONFIG)` from `CMAKE_PREFIX_PATH=<install>/`

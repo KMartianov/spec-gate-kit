@@ -14,6 +14,8 @@
  *   2. `<root>/.slim/spec/**` is always writable (drafts, archive moves; GOV-6).
  *   3. `<root>/.slim/drafts/**` is always writable — a non-authoritative scratch
  *      zone for agent drafts: it needs no approval and grants no mandate.
+ *      Both zones follow the real path: a symlink inside them that points
+ *      elsewhere does not inherit the exemption.
  *   4. Otherwise the target must be matched by an `allow` pattern and not by any
  *      `deny` pattern of an *active* spec (directly in `.slim/spec/`, class
  *      `spec`) with a valid approval record (sha256 of the current content).
@@ -36,7 +38,8 @@
  * Per-root opt-outs (a) `.slim/spec/**` and `.slim/drafts/**` (always
  * writable), (b) `.serena/**`
  * (per-project agent cache), (c) a `.slim/GATE-OFF` marker file (never applies
- * to `docs/**`, and never lets a tool write the marker or `ARCH.md`).
+ * to `docs/**`, and never lets a tool write the marker, `ARCH.md`,
+ * `opencode.json` or `AGENTS.md`).
  * Read-exempt targets (`~/.config/opencode/**`, approvals, audit,
  * `/tmp/opencode/**`) never reach the gate for *reads*; for writers the trust
  * anchors (`plugins/**`, `bin/**`, `command/**`, approvals, audit) are refused
@@ -143,10 +146,30 @@ const GENERIC_ARRAY_KEYS = ["paths", "files", "file_paths"]
 
 const WRITER_NAME_RE = /write|replace|insert|append|rename|delete|remove|create|patch|edit|move|mkdir|apply/i
 
+/**
+ * Tools that write somewhere other than a filesystem path, or are deliberate
+ * shell/Code-Mode bypasses. They are not file-writer candidates and must not be
+ * blocked merely because their args contain no path.
+ */
+const NON_FILE_WRITER_TOOLS = new Set([
+  "bash",
+  "execute",
+  "acp_run",
+  "interview_submit_state",
+  "wait_for_user",
+  "marketplace_inspect",
+  "marketplace_manage",
+])
+
+/** Memory MCP graph operations (no filesystem target). */
+const MEMORY_TOOL_RE =
+  /^(?:create|add|delete|search|read|open)_(?:entities|observations|relations|nodes)$|^read_graph$/
+
 const PATCH_PATH_PATTERNS: RegExp[] = [
   /^\+\+\+\s+b?\/(.+)$/,
   /^diff --git\s+\S+\s+(\S+)$/,
   /^\*\*\* (?:Update|Add|Delete) File:\s*(.+)$/,
+  /^\*\*\* Move to:\s*(.+)$/,
 ]
 
 /** Deliberate block. Never swallowed by the fail-open wrapper. */
@@ -412,8 +435,7 @@ function sameRoot(a: string, b: string): boolean {
  */
 function findRoot(target: string): string | null {
   let p = path.dirname(target)
-  let depth = 0
-  while (p !== "/" && depth < 32 && p !== HOME) {
+  while (p !== "/" && p !== HOME) {
     if (isDirectory(path.join(p, SPEC_REL))) return p
     if (fs.existsSync(path.join(p, ".git"))) {
       return isLinkedWorktree(p) ? p : null
@@ -421,7 +443,6 @@ function findRoot(target: string): string | null {
     const parent = path.dirname(p)
     if (parent === p) break
     p = parent
-    depth += 1
   }
   return null
 }
@@ -696,6 +717,11 @@ function patternError(pattern: unknown): string | null {
   if (pattern.includes("\\")) return `pattern must not contain backslashes: ${JSON.stringify(pattern)}`
   if (pattern.split("/").some((segment) => segment === "..")) {
     return `pattern must not contain '..' segments: ${JSON.stringify(pattern)}`
+  }
+  // `**` is a whole path component. `a**` / `**a` would silently cross `/`
+  // in the matcher, so reject them instead of accepting a wider mandate.
+  if (pattern.split("/").some((segment) => segment.includes("**") && segment !== "**")) {
+    return `'**' must be a whole path component: ${JSON.stringify(pattern)}`
   }
   let inClass = false
   for (const char of pattern) {
@@ -1063,7 +1089,9 @@ interface Decision {
  * the logical and the canonical path.
  *
  * Order is normative and terminal: docs (logical OR canonical) -> gate-control
- * (.slim/GATE-OFF, ARCH.md) -> spec dir -> drafts -> serena cache -> GATE-OFF
+ * (.slim/GATE-OFF, ARCH.md, opencode.json, AGENTS.md) -> dangling `.slim` link
+ * (path-escape) -> spec dir (canonical only) -> drafts (canonical only) ->
+ * serena cache -> GATE-OFF
  * marker -> mandate of active valid contracts -> block. The marker is checked
  * only after gate-control, so a human-created marker opens the project but
  * never lets a tool rewrite the marker or the policy fence.
@@ -1078,11 +1106,28 @@ function decideTarget(root: string, canonical: string, logical: string = canonic
   // Gate-control: human-only, independent of scopes, approvals and the marker.
   const marker = path.join(root, OFF_MARKER_REL)
   const policy = path.join(root, "ARCH.md")
-  if (target === marker || canonical === marker || target === policy || canonical === policy) {
+  const config = path.join(root, "opencode.json")
+  const agents = path.join(root, "AGENTS.md")
+  const controls = [marker, policy, config, agents]
+  const controlCanon = controls.map((p) => canonicalRoot(p))
+  if (
+    controls.includes(target) ||
+    controls.includes(canonical) ||
+    controlCanon.includes(target) ||
+    controlCanon.includes(canonical)
+  ) {
     return { allow: false, reason: "gate-control", spec: null }
   }
-  if (isSpecPath(root, target)) return { allow: true, reason: "spec-dir", spec: null }
-  if (isDraftPath(root, target)) return { allow: true, reason: "drafts-zone", spec: null }
+  // The `.slim` zone exemptions belong to the REAL location: a symlink under
+  // `.slim/spec` or `.slim/drafts` pointing at code (`link -> ../src`) must not
+  // inherit them. Writing through such a link falls through to the mandate of
+  // the resolved path (or to `no-approval`/`no-mandate`), never to the zone.
+  if (isSpecPath(root, canonical)) {
+    return { allow: true, reason: "spec-dir", spec: null }
+  }
+  if (isDraftPath(root, canonical)) {
+    return { allow: true, reason: "drafts-zone", spec: null }
+  }
   if (isUnder(target, path.join(root, SERENA_REL))) {
     return { allow: true, reason: "serena-cache", spec: null }
   }
@@ -1141,9 +1186,9 @@ function blockGated(root: string, target: string, decision: Decision): string {
   }
   if (decision.reason === "gate-control") {
     lines.push(
-      `Gate-control paths (${path.join(".slim", "GATE-OFF")} and ARCH.md) are human-only:`,
-      `tool writes are refused independently of scopes, approvals and the marker.`,
-      `Use the human-only CLIs (gate-off / gate-on) or edit ARCH.md outside the tool loop.`,
+      `Gate-control paths (.slim/GATE-OFF, ARCH.md, opencode.json, AGENTS.md) are`,
+      `human-only: tool writes are refused independently of scopes, approvals and`,
+      `the marker. Edit them outside the tool loop.`,
     )
     return lines.join("\n")
   }
@@ -1520,8 +1565,13 @@ function evaluate(input: { tool: string; sessionID: string }, output: { args: un
   // 3. Extract targets. Fail closed for a writer with no parseable target.
   const pairs = extractTargetPairs(input.tool, output.args, directory)
   if (pairs.length === 0) {
-    if (isWriterByName(input.tool)) throw new SpecGateError(blockUnparseableWriter(input.tool))
-    return
+    // Deliberate non-file writers (shell/Code-Mode bypasses, memory graph
+    // operations) have no filesystem target to verify.
+    if (NON_FILE_WRITER_TOOLS.has(input.tool) || MEMORY_TOOL_RE.test(input.tool)) return
+    // Every other tool is a potential writer: no parseable target means no
+    // verifiable mandate. This is deliberately fail-closed, name heuristic or
+    // not (`copy`, `frobnicate`, `replace_content` all land here).
+    throw new SpecGateError(blockUnparseableWriter(input.tool))
   }
   // Canonical strings for the audit line (pre-existing journal shape).
   const targets = dedupe(pairs.map((p) => p.canonical))
@@ -1580,22 +1630,29 @@ function evaluate(input: { tool: string; sessionID: string }, output: { args: un
     const root = rootC
     if (gatedRoot === null) gatedRoot = root
     const decision = decideTarget(root, canonical, logical)
+    // A dangling symlink under `.slim/**` has no verifiable real location: fail
+    // closed even when the logical view would otherwise be writable (or when a
+    // canonical-only zone check already denied it). `docs-immutable` and
+    // `gate-control` keep their more specific refusal reasons.
+    if (
+      dangling &&
+      isUnder(logical, path.join(root, ".slim")) &&
+      decision.reason !== "docs-immutable" &&
+      decision.reason !== "gate-control"
+    ) {
+      audit({
+        ts: new Date().toISOString(),
+        sessionID: input.sessionID,
+        tool: input.tool,
+        targets,
+        root,
+        decision: "blocked",
+        reason: "path-escape",
+        spec: null,
+      })
+      throw new SpecGateError(blockPathEscape(root, logical, canonical))
+    }
     if (decision.allow) {
-      // A dangling symlink under `.slim/**` has no verifiable real location:
-      // fail closed even when the logical view would otherwise be writable.
-      if (dangling && isUnder(logical, path.join(root, ".slim"))) {
-        audit({
-          ts: new Date().toISOString(),
-          sessionID: input.sessionID,
-          tool: input.tool,
-          targets,
-          root,
-          decision: "blocked",
-          reason: "path-escape",
-          spec: null,
-        })
-        throw new SpecGateError(blockPathEscape(root, logical, canonical))
-      }
       if (allowedReason === null) {
         allowedReason = decision.reason
         allowedSpec = decision.spec
@@ -1738,6 +1795,7 @@ export const __test = {
   rootHash,
   sha256,
   parseFences,
+  patternError,
   declaredToken,
   specKind,
   parseScope,

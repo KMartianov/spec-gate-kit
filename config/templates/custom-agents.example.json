@@ -2,23 +2,54 @@
   "agents": {
     "docs-writer": {
       "inheritModelFrom": "orchestrator",
-      "description": "Documentation writer: README, guides, reference, ADR, changelog"
+      "description": "Documentation writer: README, guides, reference, ADR, changelog",
+      "skills": ["deanchor", "project-brief"],
+      "orchestratorPrompt": "@docs-writer\n- Lane: user-facing and developer documentation (Diátaxis, ADR, changelog)\n- Delegate when docs must be verified against code, not invented"
     },
     "cpp-expert": {
       "inheritModelFrom": "orchestrator",
-      "description": "C++ specialist: CMake, memory safety, performance"
+      "description": "C++ specialist: CMake, memory safety, performance",
+      "skills": [
+        "simplify",
+        "modern-cmake",
+        "cpp-sanitizers",
+        "cpp-profiling",
+        "cpp-python-interop",
+        "project-brief"
+      ],
+      "orchestratorPrompt": "@cpp-expert\n- Lane: modern C++17/20/23, CMake, memory safety, performance\n- Delegate when C++/CMake code must be written, refactored, or debugged"
     },
     "python-expert": {
       "inheritModelFrom": "orchestrator",
-      "description": "Python specialist: scientific stack, notebooks, reproducible pipelines"
+      "description": "Python specialist: scientific stack, notebooks, reproducible pipelines",
+      "skills": [
+        "simplify",
+        "notebook-verify",
+        "sympy-verify",
+        "scientific-python",
+        "project-brief"
+      ],
+      "orchestratorPrompt": "@python-expert\n- Lane: scientific Python, data pipelines, notebooks, reproducibility\n- Delegate when Python code or notebook execution must be verified"
     },
     "math-verifier": {
       "inheritModelFrom": "orchestrator",
-      "description": "Independent math verification: sympy, numeric cross-checks"
+      "description": "Independent math verification: sympy, numeric cross-checks",
+      "skills": ["simplify", "sympy-verify", "scientific-python"],
+      "permission": {
+        "edit": "deny",
+        "bash": "allow",
+        "read": "allow",
+        "grep": "allow",
+        "glob": "allow",
+        "task": "deny"
+      },
+      "orchestratorPrompt": "@math-verifier\n- Lane: independent verification of derivations, formulas, invariants, and numeric claims\n- Read-only: never edit source; return a verdict with reproducible evidence"
     },
     "ml-expert": {
       "inheritModelFrom": "orchestrator",
-      "description": "ML/CV/DS methodology: experiments, metrics, honest evaluation"
+      "description": "ML/CV/DS methodology: experiments, metrics, honest evaluation",
+      "skills": ["simplify", "scientific-python", "ml-experiment", "project-brief"],
+      "orchestratorPrompt": "@ml-expert\n- Lane: ML/CV/DS experiment design, evaluation rigor, cluster-ready training code\n- Delegate when splits, metrics, ablations, or experiment hygiene matter"
     }
   }
 }

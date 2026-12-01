@@ -4,8 +4,9 @@
 Single source of truth for the governance primitives used by ``bin/spec-status``,
 ``bin/dod-run`` and ``bin/docs-lint``.  The TypeScript mirror of the hot path
 lives in ``plugins/spec-gate.ts``; both implementations are pinned to the common
-vectors in ``<config>/tools/gov/scope_vectors.json`` (glob semantics, scope composition,
-file classification).
+vectors in ``<config>/tools/gov/scope_vectors.json`` (glob semantics, scope
+composition, file classification and the *rejected* patterns, e.g. a ``**``
+that is not a whole path component).
 
 Public surface (see the approved spec §3.8):
 
@@ -399,6 +400,10 @@ def _pattern_error(pattern: object) -> str | None:
         return f"pattern must not contain backslashes: {pattern!r}"
     if any(segment == ".." for segment in pattern.split("/")):
         return f"pattern must not contain '..' segments: {pattern!r}"
+    # ``**`` is a whole path component. ``a**`` would silently cross ``/`` in
+    # the matcher, so reject it instead of accepting a wider mandate.
+    if any("**" in segment and segment != "**" for segment in pattern.split("/")):
+        return f"'**' must be a whole path component: {pattern!r}"
     # A character class must not contain the path separator (the domain of the
     # match is a POSIX-relative path; a class spanning '/' is ambiguous).
     in_class = False

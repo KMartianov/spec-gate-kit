@@ -29,6 +29,8 @@ from pathlib import Path
 
 import pytest
 
+os.environ.setdefault("SPEC_GATE_TEST_NONINTERACTIVE", "1")
+
 BIN = Path(__file__).resolve().parents[1]  # config/bin (repo-local, never the live machine)
 CLI = BIN / "spec-approve"
 sys.path.insert(0, str(BIN))
@@ -1849,3 +1851,132 @@ def test_unchanged_accepts_a_valid_legacy_record(tmp_path: Path) -> None:
     assert "gate: allow" in result.stdout
     assert spec.read_bytes() == before
     assert not (approvals / spec_scope.repo_key(root)).exists()
+
+
+# ---------------------------------------------------------------------------
+# 35. the approval is human-only: a non-TTY invocation is refused
+# ---------------------------------------------------------------------------
+
+
+def noninteractive_env() -> dict[str, str]:
+    """``os.environ`` without the documented test hook, so the guard is armed."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key != "SPEC_GATE_TEST_NONINTERACTIVE"
+    }
+
+
+def run_without_tty(
+    project: Path, approvals: Path, env: dict[str, str], *args: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the CLI with stdin pinned to ``/dev/null`` (never an inherited TTY)."""
+    return subprocess.run(
+        [sys.executable, str(CLI), *args, "--approvals-dir", str(approvals)],
+        cwd=project,
+        capture_output=True,
+        text=True,
+        env=env,
+        stdin=subprocess.DEVNULL,
+    )
+
+
+def test_non_interactive_approval_is_refused(tmp_path: Path) -> None:
+    """A shell/subagent invocation without a TTY cannot approve."""
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+    spec = make_spec(root / ".slim" / "spec" / "alpha.md")
+    before = spec.read_bytes()
+
+    result = run_without_tty(root, approvals, noninteractive_env(), "alpha")
+
+    assert result.returncode == 2, result.stdout
+    assert "human-only" in result.stderr
+    assert "--list" in result.stderr
+    assert records(approvals) == []
+    assert spec.read_bytes() == before
+
+
+def test_non_interactive_list_is_allowed(tmp_path: Path) -> None:
+    """``--list`` is read-only: it stays usable without a TTY and writes nothing."""
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+    make_spec(root / ".slim" / "spec" / "alpha.md")
+
+    result = run_without_tty(root, approvals, noninteractive_env(), "--list")
+
+    assert result.returncode == 0, result.stderr
+    assert "alpha" in result.stdout
+    assert "draft" in result.stdout
+    assert records(approvals) == []
+
+
+def test_documented_test_hook_lifts_the_tty_guard(tmp_path: Path) -> None:
+    """``SPEC_GATE_TEST_NONINTERACTIVE=1`` is the only non-TTY way in."""
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+    make_spec(root / ".slim" / "spec" / "alpha.md")
+
+    result = run_without_tty(
+        root, approvals, {**os.environ, "SPEC_GATE_TEST_NONINTERACTIVE": "1"}, "alpha"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "approved" in result.stdout
+    assert len(records(approvals)) == 1
+
+
+# ---------------------------------------------------------------------------
+# 36. shared pattern vectors: ``**`` is a whole path component
+# ---------------------------------------------------------------------------
+
+VECTORS = BIN.parent / "tools" / "gov" / "scope_vectors.json"
+DOUBLESTAR_ERROR = "'**' must be a whole path component"
+REJECT_CASES = json.loads(VECTORS.read_text(encoding="utf-8"))["reject_cases"]
+
+
+def test_reject_vectors_are_refused_by_python_parsing() -> None:
+    """Every shared ``reject_cases`` entry fails closed in the Python parser.
+
+    The TypeScript mirror (``patternError``) reads the same table, so a pattern
+    one side accepts and the other rejects turns that pair red.  Only the rule
+    fragment is asserted: each language quotes the pattern in its own way.
+    """
+    assert REJECT_CASES, "the shared table must pin the rejected patterns"
+    for case in REJECT_CASES:
+        pattern = case["pattern"]
+        fence = "```scope\n" + json.dumps({"allow": [pattern], "deny": []}) + "\n```\n"
+        report = spec_scope.scope_report(fence)
+        assert report.present, case
+        assert report.scope is None, case
+        assert any(DOUBLESTAR_ERROR in error for error in report.errors), case
+        # Fail-closed: an invalid fence grants nothing, whatever the path is.
+        assert not spec_scope.scope_allows(report.scope, "a/b/c"), case
+
+
+@pytest.mark.parametrize(
+    "pattern", [case["pattern"] for case in REJECT_CASES], ids=[case["id"] for case in REJECT_CASES]
+)
+def test_doublestar_inside_component_is_refused(tmp_path: Path, pattern: str) -> None:
+    """``--strict`` refuses the fence; without it the approval grants nothing."""
+    project = tmp_path / "proj"
+    spec = make_spec(
+        project / ".slim" / "spec" / "alpha.md",
+        scope=json.dumps({"allow": [pattern], "deny": []}),
+    )
+    approvals = tmp_path / "approvals"
+    before = spec.read_bytes()
+
+    strict = run(project, approvals, "alpha", "--strict")
+
+    assert strict.returncode == 2, strict.stdout
+    assert DOUBLESTAR_ERROR in strict.stderr
+    assert records(approvals) == []
+    assert spec.read_bytes() == before
+
+    loose = run(project, approvals, "alpha")
+
+    assert loose.returncode == 0, loose.stderr
+    assert "grants nothing" in loose.stderr
+    assert "gate: allow via alpha (scope grants nothing)" in loose.stdout
+    assert len(records(approvals)) == 1

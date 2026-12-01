@@ -13,8 +13,17 @@ active, human-approved contract.
 
 ## Minimum procedure
 
+Set the installed config root once:
+
+```sh
+CONFIG_ROOT="${OPENCODE_CONFIG:-$HOME/.config/opencode}"
+```
+
+For a project-local install, set `CONFIG_ROOT` to `<repo>/.opencode`.
+
 1. Read `ARCH.md` and `.slim/spec/ROADMAP.md` when present.
-2. Run `spec-status --brief` to see active contracts, lanes, and evidence.
+2. Run `"$CONFIG_ROOT/bin/spec-status" --brief` to see active contracts,
+   lanes, and evidence.
 3. Write the contract as `.slim/spec/<slug>.md` with:
    - status `draft`;
    - goals and non-goals;
@@ -22,13 +31,13 @@ active, human-approved contract.
    - a `dod` fence;
    - an approval section.
 4. Ask the human to approve:
-   `bin/spec-approve <slug>` from the config root, or `/spec-approve <slug>`
-   in the TUI.
+   `"$CONFIG_ROOT/bin/spec-approve" <slug>`, or `/spec-approve <slug>` in the
+   TUI.
    Agents must not run the approval CLI, create an approval record, or edit the
    status line.
 5. After approval, write only paths covered by `scope` and not covered by
    `deny`.
-6. Run the DoD with `dod-run`; it writes `verify/<id>.json`.
+6. Run the DoD with `"$CONFIG_ROOT/bin/dod-run"`; it writes `verify/<id>.json`.
 7. `spec-status` is derived; do not create a second state file.
 8. Retire a DONE task with `spec-retire`; do not delete evidence.
 
@@ -46,12 +55,12 @@ active, human-approved contract.
 ## Commands
 
 ```sh
-spec-status --brief
-spec-approve <slug>        # human only
-spec-preflight             # read-only pre-approval lint
-docs-lint                  # contract-only lint
-dod-run                    # execute the dod fence
-spec-retire --done <slug>  # archive a DONE contract
+"$CONFIG_ROOT/bin/spec-status" --brief
+"$CONFIG_ROOT/bin/spec-approve" <slug>        # human only, interactive TTY
+"$CONFIG_ROOT/bin/spec-preflight"             # read-only pre-approval lint
+"$CONFIG_ROOT/bin/docs-lint"                  # contract-only lint
+"$CONFIG_ROOT/bin/dod-run"                    # execute the dod fence
+"$CONFIG_ROOT/bin/spec-retire" --done <slug>  # archive a DONE contract
 ```
 
 If a command is missing, read the kit README or ask the human; do not invent a

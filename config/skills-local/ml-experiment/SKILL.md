@@ -71,7 +71,11 @@ Pick the metric **before** training and state it in the config. Never cherry-pic
 ```python
 import os, random, numpy as np, torch
 seed = int(os.environ.get("SEED", 42))
-random.seed(seed); np.random.default_rng(seed); torch.manual_seed(seed)
+rng = np.random.default_rng(seed)       # new numpy code takes this generator
+subset = rng.choice(1024, size=128, replace=False)  # deterministic subsample example
+random.seed(seed)                       # legacy random.*
+np.random.seed(seed)                    # legacy np.random.* only
+torch.manual_seed(seed)
 if torch.cuda.is_available():
     torch.cuda.manual_seed_all(seed)
     torch.use_deterministic_algorithms(True)          # raises on non-deterministic ops
@@ -113,7 +117,7 @@ DataLoader(ds, batch_size=32, shuffle=True, num_workers=4,
 
 ## 8. Configs, checkpoints, logging — file-based fallback
 
-`wandb`, `mlflow`, `transformers`, `datasets` are **not installed**. Default to files; no remote deps:
+Check which experiment-tracking and dataset packages are installed. Default to files; no remote deps:
 
 ```
 runs/

@@ -6,7 +6,7 @@
 #
 # Usage:
 #   bash install.sh --target DIR [--inspect|--json]
-#   bash install.sh --target DIR --apply [--select core,skills] [--backup] [--init-agents]
+#   bash install.sh --target DIR --apply [--layout user|project] [--select core,skills] [--backup] [--init-agents]
 #   bash install.sh --target DIR --verify
 #   bash install.sh --target DIR --adopt [--replace PATH|--keep-local PATH|--manage PATH]
 #   bash install.sh --help
@@ -26,7 +26,7 @@ spec-gate-kit installer (managed supply)
 
 Usage:
   bash install.sh --target DIR [--inspect|--json]
-  bash install.sh --target DIR --apply [--select core,skills] [--backup] [--init-agents]
+  bash install.sh --target DIR --apply [--layout user|project] [--select core,skills] [--backup] [--init-agents]
   bash install.sh --target DIR --verify
   bash install.sh --target DIR --adopt [--replace PATH|--keep-local PATH|--manage PATH]
   bash install.sh --help
@@ -39,6 +39,8 @@ Actions:
 
 Options:
   --target DIR            destination directory (required)
+  --layout LAYOUT         user (default) = OpenCode config root;
+                          project = <repo>/.opencode, with <repo>/AGENTS.md
   --select LIST           one-shot pack filter for this run, e.g. core,skills
                           (default: the installed manifest's selection; core on a
                           fresh target; --select never narrows what is recorded)
@@ -110,7 +112,8 @@ SOURCE_ROOT="$ROOT"
 MANIFEST=""
 MANIFEST_EXPLICIT=0
 INIT_AGENTS=0
-SELECT=""
+LAYOUT="user"
+SELECTS=()
 EXTRA=()
 
 need_value() {
@@ -136,10 +139,14 @@ while [ "$#" -gt 0 ]; do
       ACTION="adopt"; shift ;;
     --json)
       EXTRA+=("--json"); shift ;;
+    --layout)
+      need_value "$@"; LAYOUT="$2"; shift 2 ;;
+    --layout=*)
+      LAYOUT="${1#*=}"; shift ;;
     --select)
-      need_value "$@"; SELECT="$2"; EXTRA+=("--select" "$2"); shift 2 ;;
+      need_value "$@"; SELECTS+=("$2"); EXTRA+=("--select" "$2"); shift 2 ;;
     --select=*)
-      SELECT="${1#*=}"; EXTRA+=("--select" "${1#*=}"); shift ;;
+      SELECTS+=("${1#*=}"); EXTRA+=("--select" "${1#*=}"); shift ;;
     --init-agents)
       INIT_AGENTS=1; shift ;;
     --manage)
@@ -177,16 +184,34 @@ if [ -z "$TARGET" ]; then
   exit 2
 fi
 
-if [ -n "$SELECT" ]; then
-  case ",$SELECT," in
+case "$LAYOUT" in
+  user|project) ;;
+  *) echo "install.sh: error: --layout must be user or project" >&2; exit 2 ;;
+esac
+if [ "$LAYOUT" = "project" ] && [ "$(basename "$TARGET")" != ".opencode" ]; then
+  echo "install.sh: error: --layout project requires --target <repo>/.opencode" >&2
+  exit 2
+fi
+if [ "$LAYOUT" = "project" ]; then
+  AGENTS_ROOT="$(dirname "$TARGET")"
+else
+  AGENTS_ROOT="$TARGET"
+fi
+
+if [ "${#SELECTS[@]}" -gt 0 ]; then
+  COMBINED="$(IFS=,; echo "${SELECTS[*]}")"
+  # kit.py strips whitespace around the commas; mirror that so these warnings
+  # describe the effective selection (e.g. --select "core, agents").
+  COMBINED="${COMBINED//[[:space:]]/}"
+  case ",$COMBINED," in
     *",agents,"*)
-      case ",$SELECT," in
+      case ",$COMBINED," in
         *",skills,"*) ;;
         *) echo "install.sh: warning: agents requires the skills pack; add 'skills' to --select" >&2 ;;
       esac
       ;;
   esac
-  case ",$SELECT," in
+  case ",$COMBINED," in
     *",agents-custom,"*)
       echo "install.sh: warning: agents-custom appends are inert until custom agents are defined in project-owned oh-my-opencode-slim.json (see templates/custom-agents.example.json)" >&2
       ;;
@@ -199,14 +224,14 @@ if [ "$INIT_AGENTS" -eq 1 ]; then
     exit 2
   fi
   mkdir -p "$TARGET"
-  if [ -f "$TARGET/AGENTS.md" ]; then
-    echo "install.sh: warning: $TARGET/AGENTS.md exists; not overwriting" >&2
+  if [ -f "$AGENTS_ROOT/AGENTS.md" ]; then
+    echo "install.sh: warning: $AGENTS_ROOT/AGENTS.md exists; not overwriting" >&2
   else
-    cp "$ROOT/config/templates/AGENTS.snippet.md" "$TARGET/AGENTS.md"
-    echo "install.sh: created $TARGET/AGENTS.md from templates/AGENTS.snippet.md" >&2
+    cp "$ROOT/config/templates/AGENTS.snippet.md" "$AGENTS_ROOT/AGENTS.md"
+    echo "install.sh: created $AGENTS_ROOT/AGENTS.md from templates/AGENTS.snippet.md" >&2
   fi
-elif [ "$ACTION" = "apply" ] && [ ! -f "$TARGET/AGENTS.md" ]; then
-  echo "install.sh: warning: $TARGET/AGENTS.md is missing; merge templates/AGENTS.snippet.md before relying on spec-gate/compute rules" >&2
+elif [ "$ACTION" = "apply" ] && [ ! -f "$AGENTS_ROOT/AGENTS.md" ]; then
+  echo "install.sh: warning: $AGENTS_ROOT/AGENTS.md is missing; merge templates/AGENTS.snippet.md before relying on spec-gate/compute rules" >&2
 fi
 
 # `verify` defaults to the installed manifest inside the target. Only an
@@ -218,7 +243,7 @@ fi
 
 ARGS=("$ACTION" "--target" "$TARGET")
 if [ "$ACTION" != "verify" ]; then
-  ARGS+=("--source-root" "$SOURCE_ROOT")
+  ARGS+=("--source-root" "$SOURCE_ROOT" "--layout" "$LAYOUT")
 fi
 if [ -n "$MANIFEST" ]; then
   ARGS+=("--manifest" "$MANIFEST")

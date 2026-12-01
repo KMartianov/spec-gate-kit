@@ -294,7 +294,13 @@ function makeScopedProject(name: string, allow: string[], deny: string[] = []): 
 /** Approve one spec against the ISOLATED store and parse the CLI's current output. */
 function approve(root: string): { spec: string; sha256: string; gate: string } {
   const spec = path.join(root, ".slim", "spec", "task.md")
-  const out = execFileSync(CLI, [spec, "--approvals-dir", APPROVALS_DIR], { encoding: "utf8" })
+  // `spec-approve` refuses a non-TTY invocation as human-only; the CLI's
+  // documented test hook is exactly this variable (a real terminal remains the
+  // guard for an agent shelling out).
+  const out = execFileSync(CLI, [spec, "--approvals-dir", APPROVALS_DIR], {
+    encoding: "utf8",
+    env: { ...process.env, SPEC_GATE_TEST_NONINTERACTIVE: "1" },
+  })
   const approved = /^approved (.+) \(sha256 ([0-9a-f]+)\)\s*$/m.exec(out)
   const unchanged = /^already approved, unchanged \(sha256 ([0-9a-f]+)\)\s*$/m.exec(out)
   assert.ok(approved || unchanged, `unexpected spec-approve output:\n${out}`)
@@ -1454,4 +1460,222 @@ test("48. oracle P1: a subproject lane without any .slim/spec fails closed at th
   // Only `<lane>/.slim/spec/**` is the always-writable spec zone of that root.
   await expectAllowed(lane, "write", { filePath: path.join(lane, ".slim", "spec", "x.md") })
   assert.equal(JSON.parse(auditLines().at(-1)!).reason, "spec-dir")
+})
+
+// --- autonomy hardening regressions (0.9.0) ---------------------------------
+//
+// Unknown tools are potential writers: a call whose file targets cannot be
+// parsed has no verifiable mandate, so it fails closed whatever the project
+// state. Only the deliberate non-file writers (shell/Code-Mode bypasses and
+// the memory graph) are exempt, and that exemption is explicit and anchored.
+
+test("49. unknown writer with no parseable path (copy) is BLOCKED (fail-closed)", async () => {
+  // `copy` is neither read-only nor a non-file writer, and its args carry no
+  // path-ish key: nothing can be checked against the gate, so it must not pass.
+  const msg = await expectBlocked(P.noGate, "copy", { source: "src/a.ts", destination: "src/b.ts" })
+  assert.match(msg, /\[SPEC-GATE BLOCKED\]/)
+  assert.match(msg, /could not parse/)
+
+  // A gated project refuses it as well (the refusal is decided pre-root).
+  assert.match(await expectBlocked(P.gated, "copy", { from: "a", to: "b" }), /could not parse/)
+
+  // The name heuristic is not what decides: an unknown non-writer name with no
+  // args fails closed too.
+  assert.match(await expectBlocked(P.noGate, "frobnicate", {}), /could not parse/)
+})
+
+test("50. non-file writers stay allowed without a path: bash and the memory graph", async () => {
+  // `bash` is the documented bypass: no file target is modeled, so it is not a
+  // gated writer (the honest limitation of this soft guardrail).
+  await expectAllowed(P.gated, "bash", { command: "ls src" })
+
+  // Memory MCP graph operations have no filesystem target.
+  await expectAllowed(P.gated, "create_entities", {
+    entities: [{ name: "x", entityType: "note", observations: [] }],
+  })
+  await expectAllowed(P.gated, "read_graph", {})
+
+  // The memory exception is anchored to the graph tool names: a lookalike
+  // writer without a path still fails closed.
+  assert.match(await expectBlocked(P.gated, "create_files", {}), /could not parse/)
+})
+
+test("51. opencode.json and AGENTS.md are gate-control, including canonical aliases", async () => {
+  const root = makeScopedProject("gate-control-files", ["**"])
+  approve(root)
+
+  // The mandate covers everything, so ordinary paths are allowed...
+  await expectAllowed(root, "write", { filePath: path.join(root, "src", "ok.ts") })
+
+  // ...but the human-only policy files never are.
+  for (const name of ["opencode.json", "AGENTS.md"]) {
+    const msg = await expectBlocked(root, "write", { filePath: path.join(root, name) })
+    assert.match(msg, /gate-control/)
+    assert.equal(JSON.parse(auditLines().at(-1)!).reason, "gate-control")
+  }
+
+  // A symlink alias cannot smuggle: the resolved spelling is gate-control too.
+  const realConfig = path.join(root, "config-real.json")
+  writeFileSync(realConfig, "{}\n", "utf8")
+  symlinkSync("config-real.json", path.join(root, "opencode.json"))
+  assert.match(await expectBlocked(root, "write", { filePath: realConfig }), /gate-control/)
+  assert.match(
+    await expectBlocked(root, "write", { filePath: path.join(root, "opencode.json") }),
+    /gate-control/,
+  )
+
+  // The whole project reached through a symlinked directory alias: the
+  // canonical view still identifies the same policy file.
+  const alias = path.join(BASE, "gate-control-alias")
+  symlinkSync(root, alias, "dir")
+  assert.match(
+    await expectBlocked(alias, "write", { filePath: path.join(alias, "AGENTS.md") }),
+    /gate-control/,
+  )
+})
+
+test("52. findRoot has no depth cap: a root 40 levels above the target is found", async () => {
+  const root = makeProject("deep-root", true)
+  let deep = root
+  for (let i = 0; i < 40; i++) deep = path.join(deep, `d${i}`)
+  mkdirSync(deep, { recursive: true })
+  const target = path.join(deep, "a.ts")
+  assert.equal(path.relative(root, target).split(path.sep).length, 41)
+
+  // The walk reaches the root far beyond the retired 32-level cap...
+  assert.equal(__test.findRoot(target), root)
+  // ...and the gate really gates at that depth (no approval -> blocked).
+  const msg = await expectBlocked(root, "write", { filePath: target })
+  assert.ok(msg.includes("no-approval"), msg)
+})
+
+test("53. a non-dangling .slim/spec symlink cannot inherit the spec-dir exemption", async () => {
+  const root = makeScopedProject("spec-link-escape", ["src/**"])
+  approve(root)
+  mkdirSync(path.join(root, "test"), { recursive: true })
+  symlinkSync(path.join(root, "test"), path.join(root, ".slim", "spec", "link"), "dir")
+
+  const viaLink = path.join(root, ".slim", "spec", "link", "x.ts")
+  const resolved = __test.resolveTarget(viaLink, root)
+  assert.equal(resolved.dangling, false, "the fixture link must resolve")
+  assert.equal(resolved.canonical, path.join(realpathSync(root), "test", "x.ts"))
+
+  // The logical view is inside the always-writable spec zone; the real target
+  // is not, so the mandate (allow: src/**) decides and refuses it.
+  const msg = await expectBlocked(root, "write", { filePath: viaLink })
+  assert.ok(msg.includes("no-mandate"), msg)
+
+  // The same shape aimed at a mandated directory is an ordinary mandated write.
+  symlinkSync(path.join(root, "src"), path.join(root, ".slim", "spec", "code"), "dir")
+  await expectAllowed(root, "write", { filePath: path.join(root, ".slim", "spec", "code", "ok.ts") })
+  assert.equal(JSON.parse(auditLines().at(-1)!).reason, "allowed-via:task")
+
+  // A link straight to `src` when `src` is NOT mandated: the resolved path is
+  // what the scope checks, so the spec-dir spelling grants nothing.
+  const srcRoot = makeScopedProject("spec-link-src", ["test/**"])
+  approve(srcRoot)
+  symlinkSync(path.join(srcRoot, "src"), path.join(srcRoot, ".slim", "spec", "code"), "dir")
+  const srcMsg = await expectBlocked(srcRoot, "write", {
+    filePath: path.join(srcRoot, ".slim", "spec", "code", "evil.ts"),
+  })
+  assert.ok(srcMsg.includes("no-mandate"), srcMsg)
+
+  // Without any approval the link grants nothing either: no-approval, not
+  // spec-dir.
+  const open = makeProject("spec-link-noapproval", true)
+  mkdirSync(path.join(open, "test"), { recursive: true })
+  symlinkSync(path.join(open, "test"), path.join(open, ".slim", "spec", "link"), "dir")
+  const noApproval = await expectBlocked(open, "write", {
+    filePath: path.join(open, ".slim", "spec", "link", "x.ts"),
+  })
+  assert.ok(noApproval.includes("no-approval"), noApproval)
+})
+
+test("54. '**' is a whole path component: a** is rejected by patternError and the scope parser", () => {
+  for (const bad of ["a**", "**a", "src/a**", "src/**a/b", "x/**y"]) {
+    assert.notEqual(__test.patternError(bad), null, `${bad} must be rejected`)
+  }
+  for (const good of ["**", "a/**", "**/b", "src/*.ts", "src/*/x", "a/b"]) {
+    assert.equal(__test.patternError(good), null, `${good} must be accepted`)
+  }
+
+  const report = __test.scopeReport(scopedSpec(["a**"]))
+  assert.equal(report.present, true)
+  assert.equal(report.scope, null)
+  assert.ok(
+    report.errors.some((e: string) => e.includes("whole path component")),
+    JSON.stringify(report.errors),
+  )
+  assert.equal(__test.parseScope(scopedSpec(["a**"])), null)
+
+  // The fence is refused whole: one bad pattern grants nothing, not a subset.
+  assert.equal(__test.scopeReport(scopedSpec(["src/**", "a**"])).scope, null)
+  assert.equal(__test.parseScope(scopedSpec(["a/**"])).allow[0], "a/**")
+})
+
+test("55. '*** Move to:' patch destinations are extracted and gated", async () => {
+  const root = makeScopedProject("patch-move", ["src/**"])
+  approve(root)
+
+  const movePatch = [
+    "*** Begin Patch",
+    "*** Update File: src/ok.ts",
+    "*** Move to: test/moved.ts",
+    "*** End Patch",
+  ].join("\n")
+  const targets = __test.extractTargets("apply_patch", { patchText: movePatch }, root)
+  assert.deepEqual(
+    new Set(targets),
+    new Set([
+      __test.canonicalize(path.join(root, "src", "ok.ts"), root),
+      __test.canonicalize(path.join(root, "test", "moved.ts"), root),
+    ]),
+  )
+
+  // The destination is outside the mandate -> the whole patch is refused.
+  const msg = await expectBlocked(root, "apply_patch", { patchText: movePatch })
+  assert.ok(msg.includes("no-mandate"), msg)
+
+  // A move inside the mandate stays allowed, and a move-only patch is parsed.
+  await expectAllowed(root, "apply_patch", {
+    patchText: ["*** Begin Patch", "*** Move to: src/renamed.ts", "*** End Patch"].join("\n"),
+  })
+})
+
+test("56. a non-dangling .slim/drafts symlink cannot inherit the drafts-zone exemption", async () => {
+  // The mandate covers `test/**` only: `src` is outside it.
+  const root = makeScopedProject("drafts-link-escape", ["test/**"])
+  approve(root)
+  mkdirSync(path.join(root, ".slim", "drafts"), { recursive: true })
+  symlinkSync(path.join(root, "src"), path.join(root, ".slim", "drafts", "link"), "dir")
+
+  const viaLink = path.join(root, ".slim", "drafts", "link", "x.ts")
+  const resolved = __test.resolveTarget(viaLink, root)
+  assert.equal(resolved.dangling, false, "the fixture link must resolve")
+  assert.equal(resolved.canonical, path.join(realpathSync(root), "src", "x.ts"))
+
+  // The logical view is inside the always-writable drafts zone; the real target
+  // is not, so the mandate decides and refuses it.
+  const msg = await expectBlocked(root, "write", { filePath: viaLink })
+  assert.ok(msg.includes("no-mandate"), msg)
+
+  // The same shape aimed at a mandated directory is an ordinary mandated write.
+  mkdirSync(path.join(root, "test"), { recursive: true })
+  symlinkSync(path.join(root, "test"), path.join(root, ".slim", "drafts", "ok"), "dir")
+  await expectAllowed(root, "write", { filePath: path.join(root, ".slim", "drafts", "ok", "x.ts") })
+  assert.equal(JSON.parse(auditLines().at(-1)!).reason, "allowed-via:task")
+
+  // A genuine drafts target (real path inside the zone) still needs no mandate.
+  await expectAllowed(root, "write", { filePath: path.join(root, ".slim", "drafts", "notes.md") })
+  assert.equal(JSON.parse(auditLines().at(-1)!).reason, "drafts-zone")
+
+  // Without any approval the link grants nothing either: no-approval, not
+  // drafts-zone.
+  const open = makeProject("drafts-link-noapproval", true)
+  mkdirSync(path.join(open, ".slim", "drafts"), { recursive: true })
+  symlinkSync(path.join(open, "src"), path.join(open, ".slim", "drafts", "link"), "dir")
+  const noApproval = await expectBlocked(open, "write", {
+    filePath: path.join(open, ".slim", "drafts", "link", "x.ts"),
+  })
+  assert.ok(noApproval.includes("no-approval"), noApproval)
 })

@@ -24,7 +24,13 @@ Invariants covered (numbered as in the contract):
 16. an unselected pack is not installed;
 17. the default selection is the installed manifest's selection (optional packs
     update without ``--select``); ``--select`` is a one-shot filter;
-18. ``verify`` refuses a source manifest (exit 2), even a byte-identical copy.
+18. ``verify`` refuses a source manifest (exit 2), even a byte-identical copy;
+19. ``--layout user`` is the default, ``--layout project`` requires
+    ``<repo>/.opencode`` and installs there;
+20. the ``install.sh`` frontend: project layout writes ``AGENTS.md`` to the
+    parent, ``--init-agents`` never overwrites, ``--select`` warnings are
+    accurate for repeated flags, and a filtered ``--strict`` plan does not call
+    an installed-but-unselected pack's files ``extra`` on a shared root.
 """
 
 from __future__ import annotations
@@ -40,13 +46,22 @@ from pathlib import Path
 import pytest
 
 CONFIG = Path(__file__).resolve().parents[2]  # config/
+REPO_ROOT = CONFIG.parent  # the kit checkout (install.sh lives here)
 KIT_CLI = CONFIG / "tools" / "gov" / "kit.py"
-sys.path.insert(0, str(CONFIG / "tools" / "gov"))
+GOV_DIR = CONFIG / "tools" / "gov"
+INSTALL_SH = REPO_ROOT / "install.sh"
+sys.path.insert(0, str(GOV_DIR))
 sys.dont_write_bytecode = True
 
 import kit_manifest as km  # noqa: E402
 
 ENV = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+
+AGENTS_SNIPPET = "# AGENTS.md — test snippet\n"
+
+needs_installer = pytest.mark.skipif(
+    not INSTALL_SH.is_file(), reason="install.sh is not part of this checkout"
+)
 
 KIT_JSON = {
     "schema_version": 1,
@@ -71,6 +86,14 @@ KIT_JSON = {
         },
         "agents": {
             "source": "config/agents",
+            "target": "agents",
+            "include": ["*.md"],
+            "exclude": [],
+        },
+        # Same target root as `agents`: shared roots are where a filtered
+        # --strict plan used to misreport an unselected pack's files as extras.
+        "agents-custom": {
+            "source": "config/agents-custom",
             "target": "agents",
             "include": ["*.md"],
             "exclude": [],
@@ -102,6 +125,7 @@ def make_kit(base: Path) -> Path:
     (kit / "config" / "tools" / "gov" / "__pycache__").mkdir(parents=True)
     (kit / "config" / "skills" / "alpha").mkdir(parents=True)
     (kit / "config" / "agents").mkdir(parents=True)
+    (kit / "config" / "agents-custom").mkdir(parents=True)
     (kit / "config" / "templates").mkdir(parents=True)
 
     (kit / "VERSION").write_text("9.9.9\n", encoding="utf-8")
@@ -115,10 +139,22 @@ def make_kit(base: Path) -> Path:
     (kit / "config" / "skills" / "alpha" / "SKILL.md").write_text("alpha\n", encoding="utf-8")
     (kit / "config" / "agents" / "agent.md").write_text("agent\n", encoding="utf-8")
     (kit / "config" / "agents" / "notes.txt").write_text("not included\n", encoding="utf-8")
+    (kit / "config" / "agents-custom" / "custom.md").write_text("custom\n", encoding="utf-8")
     (kit / "config" / "templates" / "spec.md").write_text("template\n", encoding="utf-8")
+    (kit / "config" / "templates" / "AGENTS.snippet.md").write_text(
+        AGENTS_SNIPPET, encoding="utf-8"
+    )
     os.symlink("cli", kit / "config" / "bin" / "link")
     os.chmod(kit / "config" / "bin" / "cli", 0o644)
     os.chmod(kit / "config" / "bin" / "tool", 0o644)
+    # The installer frontend resolves kit.py and the AGENTS snippet from its
+    # own root, so a synthetic kit must carry both to be exercised by it.
+    if INSTALL_SH.is_file():
+        shutil.copy2(INSTALL_SH, kit / "install.sh")
+        for name in ("kit.py", "kit_manifest.py"):
+            shutil.copy2(GOV_DIR / name, kit / "config" / "tools" / "gov" / name)
+        # kit_manifest imports spec_scope from <tree>/bin on sys.path.
+        shutil.copy2(CONFIG / "bin" / "spec_scope.py", kit / "config" / "bin" / "spec_scope.py")
     (kit / "kit.json").write_text(json.dumps(KIT_JSON, indent=2) + "\n", encoding="utf-8")
     return kit
 
@@ -127,6 +163,17 @@ def run_kit(*args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(KIT_CLI), *args],
         cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        env=ENV,
+    )
+
+
+def run_install(kit: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    """Drive the real ``install.sh`` copied into the synthetic kit checkout."""
+    return subprocess.run(
+        ["bash", str(kit / "install.sh"), *args],
+        cwd=str(kit),
         capture_output=True,
         text=True,
         env=ENV,
@@ -833,3 +880,315 @@ def test_help_and_target_relation(tmp_path: Path) -> None:
     )
     assert same.returncode == 2
     assert "equals the kit source directory" in same.stderr
+
+
+# ---------------------------------------------------------------------------
+# 19. layout: user (default) and project
+# ---------------------------------------------------------------------------
+
+
+def test_layout_user_is_the_default_and_unknown_is_rejected(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target = tmp_path / "user-config"  # does not exist yet
+
+    default = plan(kit, target)
+    explicit = plan(kit, target, "--layout", "user")
+    assert default.returncode == 1, default.stdout
+    assert explicit.returncode == 1, explicit.stdout
+    assert "add" in default.stdout
+    assert "add" in explicit.stdout
+    assert "bin/cli" in explicit.stdout
+    assert not target.exists()  # both are read-only
+
+    bogus = plan(kit, target, "--layout", "floating")
+    assert bogus.returncode == 2
+    assert "invalid choice" in bogus.stderr
+    assert "floating" in bogus.stderr
+
+
+def test_layout_project_requires_a_dot_opencode_target(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    repo = tmp_path / "repo"  # basename is not `.opencode`
+
+    refused = plan(kit, repo, "--layout", "project")
+    assert refused.returncode == 2
+    assert "--layout project requires --target <repo>/.opencode" in refused.stderr
+    assert not repo.exists()
+
+    refused_apply = apply(kit, repo, "--layout", "project")
+    assert refused_apply.returncode == 2
+    assert "--layout project requires" in refused_apply.stderr
+    assert not repo.exists()
+
+
+def test_layout_project_installs_into_dot_opencode(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    repo = tmp_path / "repo"
+    target = repo / ".opencode"
+
+    applied = apply(kit, target, "--layout", "project", "--select", "core")
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert (target / "bin" / "cli").is_file()
+    assert not (repo / "bin").exists()  # nothing leaks to the repo root
+    assert not (repo / "AGENTS.md").exists()  # --init-agents owns that file
+    assert manifest(target)["target"]["path"] == str(target.resolve())
+    assert verify(target).returncode == 0
+
+
+# ---------------------------------------------------------------------------
+# 20. install.sh frontend: layout, --init-agents, --select warnings
+# ---------------------------------------------------------------------------
+
+
+@needs_installer
+def test_install_sh_user_layout_init_agents(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target = tmp_path / "opencode-config"
+
+    result = run_install(
+        kit,
+        "--target",
+        str(target),
+        "--apply",
+        "--layout",
+        "user",
+        "--select",
+        "core",
+        "--init-agents",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (target / "AGENTS.md").read_text(encoding="utf-8") == AGENTS_SNIPPET
+    assert "created" in result.stderr
+    assert manifest(target)["target"]["path"] == str(target.resolve())
+
+
+@needs_installer
+def test_install_sh_project_layout_writes_agents_to_the_parent(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    repo = tmp_path / "repo"
+    target = repo / ".opencode"
+
+    result = run_install(
+        kit,
+        "--target",
+        str(target),
+        "--apply",
+        "--layout",
+        "project",
+        "--select",
+        "core",
+        "--init-agents",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (repo / "AGENTS.md").read_text(encoding="utf-8") == AGENTS_SNIPPET
+    assert not (target / "AGENTS.md").exists()  # project AGENTS.md is one level up
+    assert (target / "bin" / "cli").is_file()
+    installed = json.loads(
+        (target / km.INSTALLED_MANIFEST_REL).read_text(encoding="utf-8")
+    )
+    assert installed["target"]["path"] == str(target.resolve())
+
+
+@needs_installer
+def test_install_sh_project_layout_rejects_other_target_names(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target = tmp_path / "repo" / "opencode"  # not `.opencode`
+
+    refused = run_install(
+        kit, "--target", str(target), "--apply", "--layout", "project"
+    )
+    assert refused.returncode == 2
+    assert "--layout project requires --target <repo>/.opencode" in refused.stderr
+    assert not target.exists()
+
+    bad_layout = run_install(
+        kit, "--target", str(tmp_path / "x"), "--apply", "--layout", "floating"
+    )
+    assert bad_layout.returncode == 2
+    assert "--layout must be user or project" in bad_layout.stderr
+
+
+@needs_installer
+@pytest.mark.parametrize("layout", ["user", "project"])
+def test_install_sh_init_agents_never_overwrites(tmp_path: Path, layout: str) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    if layout == "project":
+        target = tmp_path / "repo" / ".opencode"
+        agents_md = target.parent / "AGENTS.md"
+    else:
+        target = tmp_path / "opencode-config"
+        agents_md = target / "AGENTS.md"
+    agents_md.parent.mkdir(parents=True, exist_ok=True)
+    custom = "# custom AGENTS.md — must survive\n"
+    agents_md.write_text(custom, encoding="utf-8")
+
+    result = run_install(
+        kit,
+        "--target",
+        str(target),
+        "--apply",
+        "--layout",
+        layout,
+        "--select",
+        "core",
+        "--init-agents",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "exists; not overwriting" in result.stderr
+    assert agents_md.read_text(encoding="utf-8") == custom
+    if layout == "project":
+        # The existing file is the repo-level one; no copy appears in .opencode.
+        assert not (target / "AGENTS.md").exists()
+
+
+@needs_installer
+def test_install_sh_init_agents_requires_apply(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target = tmp_path / "opencode-config"
+
+    refused = run_install(kit, "--target", str(target), "--init-agents")
+    assert refused.returncode == 2
+    assert "--init-agents requires --apply" in refused.stderr
+    assert not target.exists()
+
+
+@needs_installer
+def test_install_sh_warns_on_select_warnings_and_combines_repeated_flags(
+    tmp_path: Path,
+) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+
+    # `agents` without `skills`: the informational dependency warning.
+    agents_only = run_install(
+        kit,
+        "--target",
+        str(tmp_path / "c1"),
+        "--apply",
+        "--select",
+        "core,agents",
+    )
+    assert agents_only.returncode == 0, agents_only.stdout + agents_only.stderr
+    assert "agents requires the skills pack" in agents_only.stderr
+    assert (tmp_path / "c1" / "agents" / "agent.md").is_file()
+
+    # Repeated --select flags are combined into one effective selection and
+    # satisfy the skills dependency, so the warning disappears.
+    repeated = run_install(
+        kit,
+        "--target",
+        str(tmp_path / "c2"),
+        "--apply",
+        "--select",
+        "core",
+        "--select",
+        "skills",
+        "--select",
+        "agents",
+    )
+    assert repeated.returncode == 0, repeated.stdout + repeated.stderr
+    assert "requires the skills pack" not in repeated.stderr
+    assert manifest(tmp_path / "c2")["selection"] == ["agents", "core", "skills"]
+
+    # `agents-custom` shares the root but is not `agents`: its own warning is
+    # printed, and it must NOT trigger the agents-requires-skills warning.
+    custom = run_install(
+        kit,
+        "--target",
+        str(tmp_path / "c3"),
+        "--apply",
+        "--select",
+        "core,agents-custom",
+    )
+    assert custom.returncode == 0, custom.stdout + custom.stderr
+    assert "agents-custom appends are inert" in custom.stderr
+    assert "requires the skills pack" not in custom.stderr
+
+    # kit.py strips whitespace around commas; the warning must agree with the
+    # effective selection instead of silently missing `agents`.
+    spaced = run_install(
+        kit,
+        "--target",
+        str(tmp_path / "c4"),
+        "--apply",
+        "--select",
+        "core, agents",
+    )
+    assert spaced.returncode == 0, spaced.stdout + spaced.stderr
+    assert "agents requires the skills pack" in spaced.stderr
+    assert manifest(tmp_path / "c4")["selection"] == ["agents", "core"]
+
+
+@needs_installer
+def test_install_sh_select_is_a_one_shot_filter(tmp_path: Path) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    target = tmp_path / "opencode-config"
+
+    first = run_install(
+        kit, "--target", str(target), "--apply", "--select", "core,skills"
+    )
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert manifest(target)["selection"] == ["core", "skills"]
+
+    narrowed = run_install(kit, "--target", str(target), "--apply", "--select", "core")
+    assert narrowed.returncode == 0, narrowed.stdout + narrowed.stderr
+    assert "one-shot" in narrowed.stderr
+    assert manifest(target)["selection"] == ["core", "skills"]  # not narrowed
+    assert (target / "skills" / "alpha" / "SKILL.md").is_file()
+
+
+@needs_installer
+def test_install_sh_project_layout_points_the_missing_agents_warning_up(
+    tmp_path: Path,
+) -> None:
+    kit = make_kit(tmp_path)
+    build(kit)
+    repo = tmp_path / "repo"
+    target = repo / ".opencode"
+
+    result = run_install(
+        kit, "--target", str(target), "--apply", "--layout", "project", "--select", "core"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{repo}/AGENTS.md is missing" in result.stderr
+    assert f"{target}/AGENTS.md" not in result.stderr
+
+
+def test_strict_filtered_selection_does_not_flag_installed_packs(tmp_path: Path) -> None:
+    """A one-shot --select must not turn an unselected pack's files into extras."""
+    kit = make_kit(tmp_path)
+    build(kit)
+    target = tmp_path / "target"
+
+    installed = apply(kit, target, "--select", "core,agents,agents-custom")
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    assert (target / "agents" / "agent.md").is_file()
+    assert (target / "agents" / "custom.md").is_file()
+    assert manifest(target)["selection"] == ["agents", "agents-custom", "core"]
+
+    # `agents` and `agents-custom` share the `agents/` root. Filtering the
+    # selection to `agents` leaves `agents/custom.md` installed but unselected;
+    # it is still managed by the kit and must not be an `extra`.
+    filtered = plan(kit, target, "--select", "core,agents", "--strict")
+    assert filtered.returncode == 0, filtered.stdout + filtered.stderr
+    assert "one-shot" in filtered.stderr
+    assert "agents/custom.md" not in filtered.stdout
+    assert "extra" not in filtered.stdout
+
+    # Genuinely unknown files under that same shared root are still extras.
+    (target / "agents" / "rogue.md").write_text("rogue\n", encoding="utf-8")
+    strict = plan(kit, target, "--select", "core,agents", "--strict")
+    assert strict.returncode == 2
+    assert "extra" in strict.stdout
+    assert "agents/rogue.md" in strict.stdout
+    assert apply(kit, target, "--select", "core,agents", "--strict").returncode == 2
+    assert (target / "agents" / "rogue.md").is_file()

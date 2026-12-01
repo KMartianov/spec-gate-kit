@@ -4,7 +4,7 @@
 Usage:
     spec-new <name> [--title TITLE] [--base DIR] [--no-git] [--force] [--docs]
 
-Creates ``<base>/<name>`` (default base ``~/Projects``) containing
+Creates ``<base>/<name>`` (default base: the current directory) containing
 ``.slim/spec/<slug>.md`` rendered from the spec template, an always-writable
 agent scratch zone ``.slim/drafts/`` (gitignored, never authoritative), a short
 ``README.md`` and a Python/C++ ``.gitignore``.  The default skeleton is
@@ -33,14 +33,14 @@ created -- the worktrees skill does that.  Unless ``--no-git`` is given,
 from __future__ import annotations
 
 import datetime
-import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-HOME = Path(os.path.expanduser("~"))
-DEFAULT_BASE = HOME / "Projects"
+# Portable default: create the project under the current directory. Pass
+# --base DIR to choose a workspace explicitly.
+DEFAULT_BASE = Path.cwd()
 SCRIPT_DIR = Path(__file__).resolve().parent
 SPEC_TEMPLATE = SCRIPT_DIR.parent / "templates" / "spec-template.md"
 ADR_TEMPLATE = SCRIPT_DIR.parent / "templates" / "adr-template.md"
@@ -101,9 +101,10 @@ USAGE = """Usage:
     spec-new <name> [--title TITLE] [--base DIR] [--no-git] [--force] [--docs] [--help]
 
 Create a new spec-first project skeleton. <name> is the project directory
-name (slug = lowercased, '_'/'.' replaced by '-'). Default base is
-$HOME/Projects. The default skeleton is docs-free (spec, .slim/drafts/,
-README.md, .gitignore); --docs also emits the Diátaxis/ADR docs tree with
+name (slug = lowercased, '_'/'.' replaced by '-'). Default base is the
+current directory; pass --base DIR to choose a workspace. The default
+skeleton is docs-free (spec, .slim/drafts/, README.md, .gitignore);
+--docs also emits the Diátaxis/ADR docs tree with
 draft doc-meta stubs and a concrete ADR reference in the spec. The generated
 spec must be human-approved before code may be written; until then spec-gate
 blocks edits with [SPEC-GATE BLOCKED].
@@ -238,8 +239,8 @@ def render_readme(name: str, slug: str, spec_abs: Path) -> str:
 
 ## Development
 
-- Python: `~/ml_base/.venv` (see `AGENTS.md`).
-- C++: CMake + CTest.
+- Python: use the project environment declared in `AGENTS.md` (fallback `python3`).
+- C++: use CMake/CTest when the project needs C++.
 
 ## Specification
 
@@ -248,7 +249,7 @@ before any code may be written**. Until then the `spec-gate` plugin blocks code
 edits with `[SPEC-GATE BLOCKED]`. Approve it as a human with:
 
 ```bash
-~/.config/opencode/bin/spec-approve {spec_abs}
+<opencode-config>/bin/spec-approve {spec_abs}
 ```
 """
 
@@ -374,7 +375,7 @@ def main(argv: list[str]) -> int:
     else:
         print("  1. Layout: .slim/spec/, .slim/drafts/ (docs-free; add docs when they follow the contract)")
     print(f"  2. Fill in the specification: {spec_path}")
-    print(f"  3. Approve it as a human: ~/.config/opencode/bin/spec-approve {spec_path}")
+    print(f"  3. Approve it as a human: <opencode-config>/bin/spec-approve {spec_path}")
     print("  4. Until approved, code edits stay blocked by [SPEC-GATE BLOCKED].")
     return 0
 

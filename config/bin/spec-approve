@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import os
 import re
 import sys
 from dataclasses import dataclass
@@ -1581,6 +1582,21 @@ def _main(argv: list[str]) -> int:
     if opts["help"]:
         print(USAGE, end="")
         return 0
+
+    # Approval is a human action, not an agent action. A real TTY is a cheap
+    # guard against an agent invoking this CLI through a shell; the test suite
+    # sets SPEC_GATE_TEST_NONINTERACTIVE=1 explicitly. `--list` is read-only and
+    # remains usable without a TTY.
+    if (
+        not opts["list"]
+        and not sys.stdin.isatty()
+        and os.environ.get("SPEC_GATE_TEST_NONINTERACTIVE") != "1"
+    ):
+        die(
+            "spec-approve is human-only: run it interactively from a terminal; "
+            "use --list for a read-only preview",
+            2,
+        )
 
     positional = opts["positional"]
     if opts["prune_legacy"] and not opts["migrate_approvals"]:

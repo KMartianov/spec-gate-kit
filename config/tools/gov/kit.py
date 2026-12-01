@@ -238,6 +238,24 @@ def _refuse_restructuring(plan: km.Plan) -> None:
         )
 
 
+LAYOUTS = ("user", "project")
+
+
+def _check_layout(target: Path, layout: str) -> None:
+    """Validate the declared OpenCode layout before touching the target.
+
+    ``user`` is the OpenCode config root (the historical target). ``project``
+    is ``<repo>/.opencode``; the project's ``AGENTS.md`` lives one level up.
+    """
+    if layout not in LAYOUTS:
+        raise km.KitError(f"unknown --layout {layout!r}; expected one of {', '.join(LAYOUTS)}")
+    if layout == "project" and target.name != ".opencode":
+        raise km.KitError(
+            "--layout project requires --target <repo>/.opencode "
+            f"(got {target})"
+        )
+
+
 def _check_target_relation(source_root: Path, target: Path) -> None:
     source = source_root.resolve()
     resolved = Path(os.path.realpath(target))
@@ -425,6 +443,7 @@ def _plan_from_args(
     """
     target = Path(os.path.realpath(Path(args.target).expanduser()))
     source_root = source_root or _resolve_source_root(args.source_root)
+    _check_layout(target, getattr(args, "layout", "user"))
     _check_target_relation(source_root, target)
     kit = km.load_kit_json(source_root)
     version = km.read_version(source_root)
@@ -619,6 +638,15 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 def _add_install_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--target", required=True, help="destination directory")
+    parser.add_argument(
+        "--layout",
+        choices=LAYOUTS,
+        default="user",
+        help=(
+            "target layout: user = OpenCode config root (default); "
+            "project = <repo>/.opencode, with <repo>/AGENTS.md"
+        ),
+    )
     parser.add_argument(
         "--source-root",
         default=None,

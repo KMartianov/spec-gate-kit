@@ -9,7 +9,7 @@ description: Measure C++ performance before optimizing, using perf stat/record/r
 
 Optimize only what you have measured. Intuition about hot spots is wrong often enough that acting on it wastes time and sometimes makes code slower. The loop is: **measure → form a hypothesis → change one thing → re-measure**. A profile without a baseline number is a story, not evidence.
 
-Local toolchain: **perf**, **valgrind** (callgrind/cachegrind), **ninja 1.13.2**, **g++ 16.2.1**, **clang++ 22.1.8**. This is a **laptop**: microbenchmarks and short sampling runs are fine. Full-workload profiling, long benchmarks, and multi-minute `perf record` sessions run on the cluster.
+Check the project toolchain (`perf`, valgrind, ninja, compilers). This is a **laptop**: microbenchmarks and short sampling runs are fine. Full-workload profiling, long benchmarks, and multi-minute `perf record` sessions run on the cluster.
 
 ## When to Use
 

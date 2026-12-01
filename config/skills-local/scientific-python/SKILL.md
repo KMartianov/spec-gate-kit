@@ -114,7 +114,7 @@ for chunk in pd.read_csv("big.csv", chunksize=200_000):
 - Stats: `scipy.stats.ttest_ind`, `mannwhitneyu`, `norm`, `linregress` — don't reimplement.
 - Optimization: `scipy.optimize.minimize`, `curve_fit`, `least_squares`.
 - Linear algebra: `scipy.linalg.solve`, `svd`, `eigh` (faster/safer than inverting); `scipy.linalg.lstsq` for least squares.
-- Sparse: `scipy.sparse` for large matrices — convert to dense only at the end. CV: `scipy.ndimage` for filters/morphology (cv2 is NOT installed — don't assume it).
+- Sparse: `scipy.sparse` for large matrices — convert to dense only at the end. CV: `scipy.ndimage` for filters/morphology; check whether OpenCV is installed instead of assuming it.
 - Validate against a known-answer tiny case first — `scipy.stats` p-values and `curve_fit` covariances are easy to misuse.
 
 ## sklearn pipelines

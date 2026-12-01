@@ -28,5 +28,11 @@
     {"id": "scope-empty-allow-grants-nothing", "rel": "src/ok/x", "allow": [], "deny": [], "allowed": false},
     {"id": "scope-outside-allow", "rel": "test/x", "allow": ["src/**"], "deny": [], "allowed": false},
     {"id": "scope-doublestar-covers-self", "rel": "a", "allow": ["a/**"], "deny": [], "allowed": true}
+  ],
+  "reject_cases": [
+    {"id": "reject-doublestar-suffix-in-component", "pattern": "a**"},
+    {"id": "reject-doublestar-prefix-in-component", "pattern": "**a/b"},
+    {"id": "reject-doublestar-middle-of-component", "pattern": "src/a**b/c"},
+    {"id": "reject-triple-star-component", "pattern": "***"}
   ]
 }

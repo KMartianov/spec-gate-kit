@@ -1,8 +1,9 @@
 # AGENTS.md — minimal portable snippet
 
-Merge this into the target project's `AGENTS.md`. It is intentionally small: it
-contains only rules that apply everywhere. Project facts, model tables, MCP
-lists, and local paths belong to the project, not to this kit.
+Merge this into the target project's `AGENTS.md`. It is intentionally small but
+is a **starting point**: adapt the compute fence and any host-specific facts to
+the target. Project facts, model tables, MCP lists, and local paths belong to the
+project, not to this kit.
 
 ## Mathematics
 
@@ -12,9 +13,19 @@ agent-to-agent messages.
 
 ## Spec gate
 
-In a project with `.slim/spec/`, load the `spec-gate` skill before any write.
-`scope` is the only mandate; `docs/**` is human-only. Never create an approval,
-a `GATE-OFF`, or edit a spec status line — approval is a human action.
+In a project with `.slim/spec/`, install/load the `spec-gate` skill before any
+write. `scope` is the only mandate; `docs/**` is human-only. Never create an
+approval, a `GATE-OFF`, or edit a spec status line — approval is a human action.
+
+Deny the human-only CLIs in every bash permission map (including a global
+`"*": "allow"` map):
+
+```jsonc
+"*spec-approve*": "deny",
+"*spec-revoke*": "deny",
+"*gate-off*": "deny",
+"*gate-on*": "deny"
+```
 
 ## Communication
 
@@ -24,5 +35,5 @@ what is not claimed. Prefer one example to three rules.
 
 ## Compute
 
-This is a laptop: no training, heavy GPU, large-data, or long profiling jobs.
-Produce cluster-ready scripts instead.
+Adapt this fence to the host: on a laptop, no training, heavy GPU, large-data,
+or long profiling jobs; produce cluster-ready scripts instead.

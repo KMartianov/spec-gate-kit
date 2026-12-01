@@ -3,20 +3,33 @@
 Items deliberately out of scope for the current contracts. No ordering or
 delivery promise is implied.
 
-## Agents packs (`agents-upstream-sync-p0`, 0.8.3)
+## Agents packs (`agents-upstream-sync-p0`, 0.9.0)
 
-- **Custom-agent bootstrap is manual** — `agents-custom` installs appends only;
-  the project must merge `templates/custom-agents.example.json` into
+- **Custom-agent bootstrap is manual** — `agents-custom` installs role appends
+  only; the project must merge `templates/custom-agents.example.json` into
   `oh-my-opencode-slim.json`. The installer warns but never edits that
   project-owned file.
 - **Optional packs** — `noesis` (with `skills/noesis` and commands),
-  `invar`, `marp-deck` are not in the default `agents` pack.
+  `invar`, `marp-deck` are not packs in this kit; they are future separate work.
 - **Live self-host** — `selfhost-supply-p0` remains separate; this release
   changes the kit source, not `~/.config/opencode`.
 - **Communication evaluation** — the 10-task human readability test is a
   release follow-up, not a DoD gate; no clarity score is introduced.
 - **Upstream compatibility** — tested against OMOS 3.0.8; a future OMOS major
   may change built-ins, bundled skills, or custom-agent model rules.
+- **Custom appends** — they are role guidance, not a shared LaTeX block; a
+  project that needs universal math notation adds it in its own AGENTS/skill.
+
+## Gate hardening (0.9.0)
+
+- **TTY guard is friction, not security** — an agent with a pseudo-TTY or shell
+  can still invoke `spec-approve`; OS isolation remains the real boundary.
+- **Intermediate dangling symlink** — `resolveTarget` can treat a symlink whose
+  target is missing as lexical; a full fix belongs in `resolveTarget`/`linkTarget`.
+- **`bash`/Code Mode** remain documented bypasses; the gate is not a security
+  boundary.
+- **Approvals store** — alternate `--approvals-dir` stores are not read by the
+  plugin; use the host store for gate-visible approvals.
 
 ## Supply (`managed-supply-fix-p0`, 0.6.0)
 

@@ -1555,7 +1555,10 @@ def build_plan(
         selection,
         overrides | keep_local,
         project_owned_list,
-        installed_paths=set(selected_inst),
+        # Every path in the installed manifest is managed by the kit, even when
+        # this one-shot --select omits its pack; otherwise --strict would call
+        # unselected packs' own files "extra" (shared skills/agents roots).
+        installed_paths=set(installed_files),
     )
     for path in extras:
         items.append(

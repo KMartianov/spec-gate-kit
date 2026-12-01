@@ -1,6 +1,6 @@
 # spec-gate-kit — переносимый комплект управления спецификациями для OpenCode
 
-**Версия `0.8.3` · состояние контрактов — `config/bin/spec-status` · ревизии — `git log`**
+**Версия `0.9.0` · состояние контрактов — `config/bin/spec-status` · ревизии — `git log`**
 
 **Что это.** Самодостаточный набор механики «запрета кода без одобренной
 спецификации» для агентных сессий OpenCode: плагин Zero-Code Gate, CLI жизненного
@@ -32,7 +32,7 @@
 | `.slim/spec/` | контракты самого кита, `notes/`, `archive/` | активные и архивные контракты — `config/bin/spec-status --brief`; очередь и назначение — `.slim/spec/ROADMAP.md` (индекс, не контракт); `notes/` — аудит |
 | `verify/` | DoD-evidence прогонов (`<id>.json`, schema v3) | **доказательство, не мусор**; число файлов не фиксируется |
 | `examples/` | сквозные примеры контрактов | `minimal/` (см. `examples/README.md`) и `legacy/` — старые конфиги, **не** дефолт |
-| `VERSION` | semver кита | `0.8.3` |
+| `VERSION` | semver кита | `0.9.0` |
 | `CHANGELOG.md` | история изменений | Keep a Changelog |
 | `DEBT.md` | отложенный долг | supply: file↔dir, lockfile, Napalm, `--empty-trash`, concurrency, case-insensitive; lanes: namespaced evidence, cross-lane id merge, removed-lane legacy, path/preflight follow-ups; docs: consumer/ADR render limits |
 | `install.sh` | managed-supply installer: plan / apply / verify / adopt | bash ≥ 4.4; plan по умолчанию; см. §3 |
@@ -64,7 +64,7 @@ LOC здесь не фиксируются (они гниют): `wc -l <path>` �
 | `config/tools/gov/kit.py` | CLI managed supply: `build/plan/apply/verify/adopt`, schema v2; default selection from installed; `--select` one-shot; exit 0/1/2/3 |
 | `config/tools/gov/kit_manifest.py` | Payload-only schema v2, v1 legacy reader, selection/identity/state, atomic apply, manifest last |
 | `config/tools/gov/scope_vectors.json` | Вектор-кейсы glob-семантики `scope` |
-| `config/oh-my-opencode-slim/*_append.md` | `agents` = 5 built-in appends; `agents-custom` = 5 optional appends; compact orchestrator prompt; no `librarian`; `noesis` — optional pack |
+| `config/oh-my-opencode-slim/*_append.md` | `agents` = 5 built-in appends; `agents-custom` = 5 role-specific optional appends; compact orchestrator prompt; no `librarian`; `noesis` is a separate future pack, not part of this kit |
 | `config/templates/AGENTS.snippet.md` | Минимальный AGENTS-сниппет для проекта (LaTeX, spec-gate, communication, compute) |
 
 **Тесты CLI** — `config/bin/tests/*.py` (21 файл; число строк не фиксируется):
@@ -340,7 +340,8 @@ LOC здесь не фиксируются (они гниют): `wc -l <path>` �
   `dod-run`, `docs-lint`, `spec-preflight`, `wave-run`, `spec-approve --list`
   (read-only). Только человеку: `spec-approve` (write modes;
   `--restamp`, `--record-missing`, `--include-done`,
-  `--migrate-approvals`/`--prune-legacy`), `spec-revoke`,
+  `--migrate-approvals`/`--prune-legacy`; mutating modes require an interactive
+  TTY and are refused non-interactively), `spec-revoke`,
   `spec-retire --force`/standing, `gate-off`/`gate-on`, `/spec-approve` и
   `/spec-retire` в TUI.
 
@@ -362,6 +363,8 @@ bash install.sh --target DIR --apply                  # записать чис�
 bash install.sh --target DIR --verify                 # target ↔ installed manifest
 bash install.sh --target DIR --adopt                  # явная миграция/rebind
 bash install.sh --target DIR --apply --select core,skills
+bash install.sh --target DIR --apply --layout user --select core,skills,agents
+bash install.sh --target <repo>/.opencode --apply --layout project --select core,skills,agents --init-agents
 bash install.sh --target DIR --apply --manage bin/spec-status
 bash install.sh --target DIR --apply --replace bin/spec-status --backup
 ```
@@ -407,19 +410,22 @@ bash install.sh --target DIR --apply --replace bin/spec-status --backup
   под managed roots ошибкой.
 - **Managed layout.** `plugins/`, `bin/**` (рекурсивно; executable — `bin/*`,
   вложенные библиотеки `0644`), `tools/gov/`, `command/`, `templates/`,
-  `.spec-gate-kit/manifest.json` (schema v2). Опциональные packs добавляют
-  `skills/**`: `skills` (4 kit-specific) и `skills-local` (9 optional);
-  `oh-my-opencode-slim/**`: `agents` (5 built-in) и `agents-custom` (5
-  optional). Ставятся только выбранные. `install.sh` в target **не**
-  поставляется.
-- **`agents` pack.** Ставит ровно 5 built-in appends (`orchestrator`,
-  `explorer`, `oracle`, `fixer`, `council`). **`agents-custom`** ставит
-  `docs-writer`, `cpp-expert`, `python-expert`, `math-verifier`, `ml-expert`;
-  без custom-определений в project-owned `oh-my-opencode-slim.json` они
-  инертны — merge `templates/custom-agents.example.json` с
-  `inheritModelFrom: "orchestrator"`. Без `librarian` и без project-owned
-  `AGENTS.md`/`opencode.json`/`oh-my-opencode-slim.json`. `noesis` — optional
-  pack; модели не пинятся. `agents` требует `skills`.
+  `.spec-gate-kit/manifest.json` (schema v2). `--layout user` (default) treats
+  `--target` as the OpenCode config root; `--layout project` requires
+  `<repo>/.opencode` and writes `AGENTS.md` to `<repo>/AGENTS.md`. Optional packs
+  add `skills/**`: `skills` (4 kit-specific) and `skills-local` (9 optional);
+  `oh-my-opencode-slim/**`: `agents` (5 built-in) and `agents-custom` (5
+  optional). Only selected packs are written. `install.sh` is not shipped.
+- **`agents` pack.** Installs exactly 5 built-in appends (`orchestrator`,
+  `explorer`, `oracle`, `fixer`, `council`). **`agents-custom`** installs
+  role-specific `docs-writer`, `cpp-expert`, `python-expert`, `math-verifier`,
+  `ml-expert` appends and `templates/custom-agents.example.json` (skills,
+  permissions, routing, `inheritModelFrom: "orchestrator"`). Without the merge
+  into project-owned `oh-my-opencode-slim.json`, custom appends are inert;
+  `math-verifier` is read-only only after the example merge. No `librarian`;
+  no project-owned `AGENTS.md`/`opencode.json`/`oh-my-opencode-slim.json`.
+  `agents` requires `skills`; custom agents require `skills-local` for their
+  science/C++ skills.
 - **Project-owned** (никогда не пишутся/не удаляются): `AGENTS.md`, `ARCH.md`,
   `PROJECT.md`, `README.md`, `VERSION`, `.slim/**`, `verify/**`, `docs/**`,
   `documentation/**`, `data/**`, `.agent/**`, `.gitignore`, `.github/**`,
@@ -443,9 +449,10 @@ plan/apply/verify, включая `agents` и `agents-custom`).
 
 ## 4. Чек-лист подстановок для принимающей машины
 
-Снимок `config/` — не «настройка по умолчанию», а рабочая конфигурация конкретной
-машины. Перед переносом замените (номера строк — на текущем working tree;
-сверяйтесь с файлом, они сдвигаются при правках):
+`config/` — переносимый source кита, а не снимок конкретной машины. Старые
+машинные снапшоты лежат в `examples/legacy/` и не устанавливаются. Перед
+переносом проверьте (номера строк — на текущем working tree; сверяйтесь с
+файлом, они сдвигаются при правках):
 
 | `файл:line` | Что заменить |
 |---|---|
@@ -455,7 +462,7 @@ plan/apply/verify, включая `agents` и `agents-custom`).
 | `examples/legacy/oh-my-opencode-slim.json` | Старый preset `big-pickle`/4 агента; не копировать. Модели и roster — project-owned. |
 | `config/oh-my-opencode-slim/*_append.md` | `agents`: 5 built-in; `agents-custom`: 5 optional; без `librarian`; `docs-writer` только в custom. Модели не пинятся. |
 | `config/templates/AGENTS.snippet.md` | Минимальные универсальные правила; merge в проектный `AGENTS.md`. |
-| `config/bin/spec-new:170` | Путь venv в генерируемом `README.md` (`~/ml_base/.venv`) |
+| `config/bin/spec-new` | Генерирует проектный `README.md` и approval-команду; путей автора больше нет |
 | `docs/**` | **human-owned (GOV-2)**: агент не трогает; редактирует человек в редакторе |
 
 Проверка (read-only): `python3 config/tools/gov/check_portability.py paths`.
@@ -478,7 +485,9 @@ plan/apply/verify, включая `agents` и `agents-custom`).
   красный (манифест не обновляется этим docs-изменением).
 - `python3 config/tools/gov/check_portability.py config` — legacy-примеры
   харденизированы: в `permission.external_directory` нет каталогов живой
-  конфигурации OpenCode; `bash` всех агентов — объектные карты без human-only CLI.
+  конфигурации OpenCode; wildcard `"*": "allow"` допустим только при явных
+  `deny` для всех human-only CLI; ключи, называющие такой CLI, обязаны быть
+  `deny`.
 - `python3 config/tools/gov/check_portability.py agents` — built-in/custom
   split, prompt budget, `docs-writer` только в custom, `librarian` нет,
   machine tokens отсутствуют.

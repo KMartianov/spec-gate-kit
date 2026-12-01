@@ -7,7 +7,8 @@
 - **Task slug:** `<task_slug>`  (имя файла: `.slim/spec/<task_slug>.md`)
 - **Retention:** `task`   <!-- task | standing: standing ⇒ retire только человеком; task ⇒ агент может `spec-retire --done` после DONE -->
 
-> **Zero-Code Gate.** Пока статус `draft`, разрешена запись только в `.slim/spec/**`.
+> **Zero-Code Gate.** Пока статус `draft`, разрешена запись только в `.slim/spec/**`
+> и `.slim/drafts/**` (черновики, без мандата).
 > Любая правка кодовой базы до `approved` блокируется плагином `spec-gate`
 > (`[SPEC-GATE BLOCKED]`). Утверждает **человек**, не агент.
 >
@@ -39,7 +40,7 @@
 
 - **Контекст и проблема:** ...
 - **Принятое решение:** ...
-  - Базовый ADR: `docs/adr/NNNN-<title>.md`
+  - Базовый ADR (если проект ведёт `docs/`): `docs/adr/NNNN-<title>.md`
 - **Отвергнутые альтернативы:**
   - Альтернатива A — причина отказа: ...
   - Альтернатива B — причина отказа: ...
@@ -126,12 +127,12 @@ hardcoded gate-control в плагине: их нельзя записать too
 
 ## Раздел 5. Definition of Done (чек-лист)
 
-- [ ] Сборка CMake чистая без предупреждений (`-Werror`, Release) / `mypy` + `flake8` чисто
 - [ ] Ограждение `scope` добавлено и покрывает все файлы, которые будут изменены (без него мандата нет)
-- [ ] Полный набор тестов `ctest` / `pytest` проходит с кодом возврата 0
-- [ ] ASan + UBSan без ошибок (`cpp-sanitizers`)
-- [ ] Jupyter-ноутбуки выполнены top-to-bottom на чистом проектном ядре (из `ARCH.md`/`AGENTS.md`; fallback `python3`), выводы очищены `nbstripout`
-- [ ] Математические утверждения подтверждены скриптом в `/tmp/opencode/` с вердиктом `verified`
+- [ ] Сборка проекта проходит (если применимо): `<build command>`
+- [ ] Полный набор тестов проходит с кодом возврата 0: `<test command>`
+- [ ] Статический анализ / sanitizer / линтер — только если проект их использует
+- [ ] Jupyter-ноутбуки (если есть) выполнены top-to-bottom на проектном ядре из `ARCH.md`/`AGENTS.md`; выводы очищены
+- [ ] Математические утверждения (если есть) подтверждены скриптом в `/tmp/opencode/` с вердиктом `verified`
 - [ ] Документация приведена в соответствие с изменениями (если проект её ведёт)
 
 <!--
@@ -160,12 +161,14 @@ hardcoded gate-control в плагине: их нельзя записать too
 ```dod
 {
   "checks": [
-    {"id": "<task_slug>-build", "cmd": "cmake --build build --config Release"},
-    {"id": "<task_slug>-test", "cmd": "ctest --test-dir build --output-on-failure"},
-    {"id": "<task_slug>-asan", "cmd": "<команда сборки/прогона под AddressSanitizer+UBSan>"}
+    {"id": "<task_slug>-build", "cmd": "<build command, or true if not applicable>"},
+    {"id": "<task_slug>-test", "cmd": "<test command>"}
   ]
 }
 ```
+
+> Замените placeholders на реальные команды проекта. `true` допустим только
+> для проекта без сборки/тестов; иначе DoD ничего не доказывает.
 
 ---
 
@@ -173,9 +176,12 @@ hardcoded gate-control в плагине: их нельзя записать too
 
 | # | Фаза | Субагент | Ожидаемый результат |
 |---|------|----------|---------------------|
-| 1 | ...  | `@cpp-expert`    | ... |
-| 2 | ...  | `@python-expert` | ... |
-| 3 | ...  | `@fixer`         | ... |
+| 1 | ...  | `@fixer`         | ... |
+| 2 | ...  | `<specialist, if configured>` | ... |
+
+> `@cpp-expert`, `@python-expert`, `@ml-expert`, `@math-verifier` and
+> `@docs-writer` are optional `agents-custom` roles. Use them only after the
+> project-owned `oh-my-opencode-slim.json` defines them.
 
 ---
 
@@ -183,15 +189,16 @@ hardcoded gate-control в плагине: их нельзя записать too
 
 <!-- Агент НЕ вправе перевести спеку в approved самостоятельно. -->
 
-Одобрение — **исключительно человеческое** действие: `~/.config/opencode/bin/spec-approve <spec>`
-либо `/spec-approve <spec>` в TUI. Агент не пишет артефакт одобрения сам и не
-имеет права менять статусную строку на `approved`.
+Одобрение — **исключительно человеческое** действие:
+`<opencode-config>/bin/spec-approve <spec>` либо `/spec-approve <spec>` в TUI.
+Агент не пишет артефакт одобрения сам и не имеет права менять статусную строку
+на `approved`.
 
 Валидное одобрение (`spec-approve`) — это:
 1. флип статусной строки спеки на `approved`;
 2. штамп `- **Утверждено:** <ISO8601> (human)`;
 3. хеш (sha256) **пост-флип** содержимого спеки;
-4. запись `approvals/<sha256(корня)[:16]>/<sha256(пути спеки)[:16]>-<slug>.json`.
+4. запись `<repo_key>/<sha256(rel_spec)[:16]>-<sha256(bytes)[:16]>-<slug>.json`.
 
 Правка спеки после одобрения меняет хеш и **инвалидирует approval** — требуется
 переодобрение человеком.

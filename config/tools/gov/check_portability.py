@@ -44,9 +44,11 @@ Modes
       configuration of the author must not appear in the legacy example);
     * ``examples/legacy/oh-my-opencode-slim.json``: every agent's
       ``permission.bash`` (under ``presets.*`` and under ``agents.*``) must be
-      an object map, never a ``"allow"``/``"deny"`` string, and must not
-      contain the human-only CLIs ``spec-approve``, ``spec-revoke``,
-      ``gate-off``, ``gate-on`` as keys.
+      an object map, never a ``"allow"``/``"deny"`` string; a key naming one of
+      the human-only CLIs ``spec-approve``, ``spec-revoke``, ``gate-off``,
+      ``gate-on`` must map to ``"deny"``; and a wildcard ``"*": "allow"`` must
+      deny all four explicitly (the live global-allow-plus-denies shape),
+      otherwise the human-only CLIs stay reachable through the wildcard.
 
     Model names, prompts and MCP lists are deliberately not checked.
 
@@ -85,6 +87,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -254,9 +257,9 @@ CONFIG_HELP = """Mode config:
         key nor as a value.
     examples/legacy/oh-my-opencode-slim.json
         every agent's permission.bash (under presets.* and under agents.*)
-        must be an object map, never a "allow"/"deny" string, and must not
-        contain the human-only CLIs spec-approve, spec-revoke, gate-off,
-        gate-on as keys.
+        must be an object map, never an "allow"/"deny" string; a key naming a
+        human-only CLI (spec-approve, spec-revoke, gate-off, gate-on) must map
+        to "deny"; a wildcard "*": "allow" must deny all four explicitly.
 
   Model names, prompts and MCP lists are not checked.  The legacy examples are
   not shipped into targets; an installed tree reports 'not applicable'.
@@ -583,12 +586,22 @@ def _check_opencode(doc: object) -> list[str]:
 
 
 def _human_cli_in_key(key: str) -> str | None:
-    """A human-only CLI name mentioned by a bash-map key (token/basename wise)."""
-    tokens = key.replace("/", " ").split()
+    """A human-only CLI name mentioned by a bash-map key (substring-safe)."""
     for name in HUMAN_ONLY_CLIS:
-        if name in tokens:
+        if name in key:
             return name
     return None
+
+
+def _denied_human_clis(bash: dict) -> set[str]:
+    """Human-only CLIs explicitly mapped to ``deny`` by some key of a bash map."""
+    return {
+        name
+        for key, value in bash.items()
+        if value == "deny"
+        for name in HUMAN_ONLY_CLIS
+        if name in str(key)
+    }
 
 
 def _check_bash_map(json_path: str, bash: object) -> list[str]:
@@ -599,12 +612,25 @@ def _check_bash_map(json_path: str, bash: object) -> list[str]:
             f"erase the global denies)"
         ]
     problems: list[str] = []
-    for key in bash:
-        name = _human_cli_in_key(str(key))
-        if name is not None:
+    denied = _denied_human_clis(bash)
+    for key, value in bash.items():
+        key_text = str(key)
+        if key_text == "*" and value == "allow":
+            # A global allow is the live-config shape (deny-list, not allow-list),
+            # so it is acceptable only with an explicit deny for every human-only
+            # CLI; otherwise the wildcard makes them reachable.
+            missing = [name for name in HUMAN_ONLY_CLIS if name not in denied]
+            if missing:
+                problems.append(
+                    f"{json_path}.permission.bash grants a wildcard allow without "
+                    f"denying the human-only CLI(s) {', '.join(missing)}; "
+                    "they are reachable"
+                )
+        name = _human_cli_in_key(key_text)
+        if name is not None and value != "deny":
             problems.append(
                 f"{json_path}.permission.bash grants the human-only CLI {name!r} "
-                f"(key {key!r})"
+                f"(key {key!r}, value {value!r})"
             )
     return problems
 
@@ -1075,10 +1101,59 @@ def _check_custom_example(problems: list[str]) -> None:
         if not isinstance(node, dict):
             problems.append(f"custom-agents.example.json: agents.{name} is not an object")
             continue
-        if "model" not in node and "inheritModelFrom" not in node:
+        model = node.get("model")
+        inherit = node.get("inheritModelFrom")
+        if model is None and inherit is None:
             problems.append(
                 f"custom-agents.example.json: agents.{name} needs model or inheritModelFrom"
             )
+        if model is not None and (not isinstance(model, str) or not model.strip()):
+            problems.append(
+                f"custom-agents.example.json: agents.{name}.model must be a non-empty string"
+            )
+        if inherit is not None and inherit not in ("session", "orchestrator"):
+            problems.append(
+                f"custom-agents.example.json: agents.{name}.inheritModelFrom must be "
+                "'session' or 'orchestrator'"
+            )
+        skills = node.get("skills")
+        if skills is not None and (
+            not isinstance(skills, list)
+            or any(not isinstance(skill, str) or not skill for skill in skills)
+        ):
+            problems.append(
+                f"custom-agents.example.json: agents.{name}.skills must be a list of names"
+            )
+        if not isinstance(node.get("orchestratorPrompt"), str) or not node["orchestratorPrompt"].strip():
+            problems.append(
+                f"custom-agents.example.json: agents.{name}.orchestratorPrompt is empty"
+            )
+        if name == "math-verifier":
+            permission = node.get("permission")
+            if not isinstance(permission, dict) or permission.get("edit") != "deny":
+                problems.append(
+                    "custom-agents.example.json: math-verifier.permission.edit must be 'deny'"
+                )
+
+
+def _check_custom_content(problems: list[str]) -> None:
+    texts: list[str] = []
+    for name in AGENTS_CUSTOM:
+        path = AGENTS_DIR / name
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if len(text.strip()) < 300:
+            problems.append(
+                f"{path.relative_to(REPO_ROOT).as_posix()}: role append is too thin "
+                "(<300 bytes); custom agent would be generic"
+            )
+        texts.append(text)
+    if texts and len(set(texts)) != len(texts):
+        problems.append("agents-custom: role appends must not be byte-identical")
 
 
 def mode_agents() -> int:
@@ -1092,6 +1167,14 @@ def mode_agents() -> int:
     if not isinstance(kit, dict):
         problems.append("kit.json: cannot read or parse")
     else:
+        packs = kit.get("packs") if isinstance(kit.get("packs"), dict) else {}
+        for label in ("agents", "agents-custom"):
+            pack = packs.get(label) if isinstance(packs, dict) else None
+            target = pack.get("target") if isinstance(pack, dict) else None
+            if target != "oh-my-opencode-slim":
+                problems.append(
+                    f"kit.json: packs.{label}.target must be 'oh-my-opencode-slim'"
+                )
         builtin = _pack_include(kit, "agents")
         custom = _pack_include(kit, "agents-custom")
         _check_agent_pack("agents", builtin, AGENTS_BUILTIN, problems, default=True)
@@ -1115,6 +1198,7 @@ def mode_agents() -> int:
                 f"exceeds budget {AGENTS_PROMPT_BUDGET}"
             )
     _check_custom_example(problems)
+    _check_custom_content(problems)
 
     for problem in problems:
         print(problem)
@@ -1164,6 +1248,11 @@ def _check_skill_tree(path: Path, expected: tuple[str, ...], label: str, problem
                 problems.append(
                     f"{skill.relative_to(REPO_ROOT).as_posix()}: forbidden token {token!r}"
                 )
+        front = text.split("---", 2)
+        if len(front) < 3 or not re.search(rf"(?m)^name:\s*{re.escape(name)}\s*$", front[1]):
+            problems.append(f"{skill.relative_to(REPO_ROOT).as_posix()}: frontmatter name mismatch")
+        if len(front) >= 3 and not re.search(r"(?m)^description:\s*\S", front[1]):
+            problems.append(f"{skill.relative_to(REPO_ROOT).as_posix()}: missing description")
         if label == "skills" and name == "spec-gate" and "~/.config/opencode/bin" in text:
             problems.append(
                 f"{skill.relative_to(REPO_ROOT).as_posix()}: hardcodes the live spec-approve path"
@@ -1188,8 +1277,11 @@ def mode_skills() -> int:
         ):
             pack = packs.get(name) if isinstance(packs, dict) else None
             source = pack.get("source") if isinstance(pack, dict) else None
+            target = pack.get("target") if isinstance(pack, dict) else None
             if source != expected_source:
                 problems.append(f"kit.json: packs.{name}.source must be {expected_source!r}")
+            if target != "skills":
+                problems.append(f"kit.json: packs.{name}.target must be 'skills'")
     _check_skill_tree(SKILLS_DIR, SKILLS_REQUIRED, "skills", problems)
     _check_skill_tree(SKILLS_LOCAL_DIR, SKILLS_LOCAL_REQUIRED, "skills-local", problems)
     for name in SKILLS_BUNDLED:

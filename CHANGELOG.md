@@ -5,6 +5,44 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/);
 версионирование — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.9.0] — 2026-12-01
+
+Autonomy hardening: gate semantics, target layout, custom-agent quality, and a
+portable scaffold.
+
+### Added
+- `--layout user|project`: project installs require `<repo>/.opencode` and place
+  `AGENTS.md` at `<repo>/AGENTS.md`; `--init-agents` is opt-in and never
+  overwrites.
+- Interactive-TTY guard for mutating `spec-approve` modes; `--list` remains
+  read-only without a TTY.
+- Checker enforcement for wildcard human-CLI grants, pack `target`/`include`,
+  custom example permissions/skills/routing, and skill frontmatter.
+- Role-specific custom appends and a merge-ready `custom-agents.example.json`
+  with skills, permissions, and `inheritModelFrom`.
+- Regression coverage for unknown writers, memory graph tools, `**` grammar,
+  canonical `.slim` zones, deep roots, gate-control, patch moves, target layout,
+  scaffold defaults, and non-interactive approval.
+
+### Changed
+- Unknown tools without parseable file targets now fail closed; `bash`,
+  Code Mode, and memory graph tools are explicit non-file exemptions.
+- `.slim/spec/**` and `.slim/drafts/**` exemptions follow the canonical path;
+  a symlink cannot inherit the writable zone.
+- `opencode.json` and `AGENTS.md` are gate-control paths.
+- `spec-new` defaults to the current directory; generated README/approval text
+  no longer contains author paths.
+- `spec-template` is project-neutral: generic DoD placeholders, optional ADR,
+  optional custom specialists, current approval filename.
+- Local skills no longer claim host-specific tool versions, kernels, or package
+  sets; `ml-experiment` seeds the generator it actually uses.
+- `--strict` no longer reports installed-but-unselected packs as extras;
+  repeated `--select` values are combined for dependency warnings.
+
+### Verification
+- 917 pytest, 56 TS, `check_portability agents/skills/config/paths/install`
+  clean, fresh user/project installs verified.
+
 ## [0.8.3] — 2026-12-01
 
 External-OMOS alignment: the kit is now a thin integration layer over

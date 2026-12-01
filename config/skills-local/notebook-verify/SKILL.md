@@ -9,7 +9,7 @@ description: Deterministically verify agent-made edits to Jupyter .ipynb noteboo
 
 Notebooks lie: cells can run out of order, variables persist between runs, and committed outputs drift from the code. This skill makes verification deterministic: re-execute the notebook top-to-bottom from a fresh kernel and fail fast on any error, so only code that actually runs is trusted.
 
-Use the project Python environment declared in `ARCH.md`/`AGENTS.md` (fallback `python3`). The notebook must run against the project kernel declared there; if none is declared, use `python3`. Do not assume a specific environment or kernel name.
+Let `KERNEL` be the notebook kernel declared in `ARCH.md`/`AGENTS.md`; if none is declared, use `python3` (for example `KERNEL="${PROJECT_KERNEL:-python3}"`). Export it once per shell and re-set it in every new shell. The notebook must run against that project kernel. Do not assume a specific environment or kernel name.
 
 ## When to Use
 
@@ -34,24 +34,28 @@ This is a laptop. Never execute notebooks that train, use a GPU, or process larg
 ### 1. Pin the kernel and inspect the notebook
 
 ```bash
+KERNEL="${PROJECT_KERNEL:-python3}"
+export KERNEL
 jupyter kernelspec list
 ```
 
-Check the notebook's `metadata.kernelspec` matches `python3`. A notebook whose kernel is uninstalled or stale is already suspicious — rewrite the kernelspec before executing:
+Check the notebook's `metadata.kernelspec` matches `$KERNEL`. A notebook whose kernel is uninstalled or stale is already suspicious — rewrite the kernelspec before executing:
 
 ```bash
+KERNEL="${PROJECT_KERNEL:-python3}"   # re-set if this is a new shell
 jupyter nbconvert nb.ipynb \
-  --to notebook --ExecutePreprocessor.kernel_name=python3 \
+  --to notebook --ExecutePreprocessor.kernel_name="$KERNEL" \
   --output nb.ipynb
 ```
 
 ### 2. Execute top-to-bottom, fail-fast
 
 ```bash
+KERNEL="${PROJECT_KERNEL:-python3}"   # re-set if this is a new shell
 cd /path/to/notebook
 jupyter nbconvert --to notebook --execute --inplace nb.ipynb \
   --ExecutePreprocessor.timeout=600 \
-  --ExecutePreprocessor.kernel_name=python3
+  --ExecutePreprocessor.kernel_name="$KERNEL"
 ```
 
 This starts a **fresh kernel**, runs cells in order, and raises on the first cell error — no partial trust. A long-running cell must be a red flag on a laptop: shrink the data before re-running.
@@ -76,8 +80,9 @@ Strict nbval is brittle for float output; `--nbval-lax` is the right default for
 ### 4. Parameterized runs with papermill
 
 ```bash
+KERNEL="${PROJECT_KERNEL:-python3}"
 python -m pip install papermill
-papermill in.ipynb out.ipynb -p name value -p n_batches 2
+papermill in.ipynb out.ipynb --kernel "$KERNEL" -p name value -p n_batches 2
 ```
 
 The input notebook stays pristine; the output notebook records the run. Use for smoke-testing the same notebook on tiny subsets (e.g. `-p max_rows 1000`) before trusting the full run.
@@ -110,10 +115,10 @@ Policy: **never leave freshly-executed outputs in a committed notebook unless ex
 - Never rely on out-of-order execution. If a cell needs a variable defined later, that is a bug — reorder the cells.
 - Treat hidden state as a bug: a notebook that only works because of `%run` history, cached variables, or previous sessions is not verified. Fresh-kernel execution is the only valid verdict.
 - Never trust committed outputs as evidence. Only outputs produced by your own clean execution count.
-- Report the verdict: `executed cleanly (fresh kernel, kernel=python3, timeout=600)` or the exact cell/error that failed.
+- Report the verdict: `executed cleanly (fresh kernel, kernel=$KERNEL, timeout=600)` or the exact cell/error that failed.
 - If execution needs missing packages, add them explicitly: `python -m pip install <pkg>` (or a one-off `uv run --with <pkg>`), never silently.
-- `jupyter_collaboration` is NOT installed and must not be assumed available; live-sync Jupyter MCP is out of scope for verification.
+- Do not assume `jupyter_collaboration` or live-sync Jupyter MCP is available; check the environment if it matters.
 
 ## Final-state verification
 
-After edits and clean execution, run `--nbval-lax` once more, clear outputs, confirm the kernelspec is `python3`, and report execution + nbval results in the summary.
+After edits and clean execution, run `--nbval-lax` once more, clear outputs, confirm the kernelspec is `$KERNEL`, and report execution + nbval results in the summary.

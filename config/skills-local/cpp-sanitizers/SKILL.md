@@ -9,7 +9,7 @@ description: Find memory bugs, undefined behavior, data races, and leaks in C++ 
 
 Sanitizers are compiler-instrumented dynamic analyzers. They catch bugs at the moment they execute, with a stack trace pointing at the culprit — far more actionable than a bare segfault. Treat them as the default way to investigate any memory, UB, or concurrency report.
 
-Local toolchain: **g++ 16.2.1**, **clang++ 22.1.8**, valgrind, cmake 4.4.3. GCC and Clang both support ASan/UBSan/TSan; MSan is **Clang-only**.
+Check the project toolchain (`g++`, `clang++`, valgrind, CMake) before building. GCC and Clang both support ASan/UBSan/TSan; MSan is **Clang-only**.
 
 Sanitizers make execution 2–20× slower and use far more memory. **Keep sanitizer runs small and targeted.** Large suites and long benchmarks belong on the cluster, not this laptop.
 
@@ -92,7 +92,7 @@ Preset variant (see the `modern-cmake` skill for the full preset file):
 ```
 
 ```bash
-cmake --preset asan && cmake --build --preset asan -j -t mathkit_tests
+cmake --preset asan && cmake --build --preset asan -j2 -t mathkit_tests
 ctest --test-dir build/asan -R 'mathkit.vector' --output-on-failure
 ```
 

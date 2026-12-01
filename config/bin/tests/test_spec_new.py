@@ -1,8 +1,9 @@
 r"""Behavioral tests for bin/spec-new: docs-free by default, ``--docs`` opt-in.
 
 Every fixture lives under pytest's ``tmp_path`` and the scaffold runs with
-``--no-git``, so the tests are free of git side effects and never touch
-``$HOME/Projects``.  The default skeleton is docs-free (spec ``docs-lifecycle-p0``
+``--no-git``, so the tests are free of git side effects and never touch the
+real HOME or the repository root.  The default skeleton is docs-free (spec
+``docs-lifecycle-p0``
 §3.3):
 
 $$
@@ -102,7 +103,12 @@ def test_default_scaffold_is_docs_free(tmp_path: Path) -> None:
 
     readme = target / "README.md"
     assert readme.is_file()
-    assert ".slim/spec/demo-proj.md" in readme.read_text(encoding="utf-8")
+    readme_text = readme.read_text(encoding="utf-8")
+    assert ".slim/spec/demo-proj.md" in readme_text
+    # Portable approval hint: no machine-specific config path, no ml_base venv.
+    assert "<opencode-config>/bin/spec-approve" in readme_text
+    assert "~/ml_base" not in readme_text
+    assert "<opencode-config>/bin/spec-approve" in result.stdout
     assert (target / ".gitignore").is_file()
     assert (target / "src").exists() is False  # spec-first: no code is emitted
 
@@ -253,12 +259,24 @@ def test_nonempty_target_is_refused(tmp_path: Path) -> None:
     assert not (target / ".slim").exists()
 
 
+def test_default_base_is_the_current_directory(tmp_path: Path) -> None:
+    """No --base: the project is scaffolded under the caller's cwd, not $HOME."""
+    result = run(tmp_path, "demo", "--no-git")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "demo" / ".slim" / "spec" / "demo.md").is_file()
+    assert (tmp_path / "demo" / "README.md").is_file()
+    assert not (tmp_path / ".slim").exists()  # never scattered into the cwd
+
+
 def test_help_exits_0(tmp_path: Path) -> None:
     result = run(tmp_path, "--help")
 
     assert result.returncode == 0
     assert "spec-new" in result.stdout
     assert "--docs" in result.stdout
+    assert "current directory" in result.stdout
+    assert "$HOME/Projects" not in result.stdout
 
 
 # ---------------------------------------------------------------------------
