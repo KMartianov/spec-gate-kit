@@ -2,15 +2,23 @@
 
 - **Статус спецификации:** `roadmap`
 - **Дата создания:** 2026-11-29
+- **Обновлено:** 2026-12-02
 - **Автор:** orchestrator
 - **Роль файла:** индекс портфеля. Это **не контракт**: он не несёт ни
   `scope`-мандата, ни `dod`-контура и не даёт права писать код.
+- **План следующего цикла:** `.slim/spec/ROADMAP-0.10.md` (0.9.1 → 1.0).
 
 ## Активные
 
 | Slug | Состояние | Назначение |
 |---|---|---|
 | — | — | активных контрактов нет; очередь пуста |
+
+## Сделано (не контракты)
+
+| Slug | Дата | Результат |
+|---|---|---|
+| `selfhost-supply-p0` | 2026-12-02 | Live `~/.config/opencode` переведён на managed supply 0.9.0: 43 managed + 7 local-override, `install.sh --verify` clean. Остаток — plugin override после `shell`-фикса, см. `gate-shell-hotfix-p0`/`release-0.9.1-p0` в `ROADMAP-0.10.md`. |
 
 ## Очередь
 
@@ -21,16 +29,20 @@
 ## Кандидаты (не контракты)
 
 > Кандидат — это не мандат и не обещание. Работа начинается только с отдельной
-> draft-спеки и человеческого approve. Приоритет предложен 2026-11-30 по итогам
-> 0.8.1 и проверки живого окружения.
+> draft-спеки и человеческого approve. Приоритет обновлён 2026-12-02 по итогам
+> 0.9.0 и live-установки; подробности — `ROADMAP-0.10.md`.
 
 | Приоритет | Slug | Суть | Размер | Блокер |
 |---|---|---|---|---|
-| P0 | `selfhost-supply-p0` | Перевести живой `~/.config/opencode` на managed supply 0.8.3: backup, dry-run, adopt/replace, `install.sh --verify`, restart, smoke. Сейчас live plugin — 993 строки от 2026-09-28 против 1793 в ките; `docs-fresh`, `spec-preflight`, `wave-run`, `spec-retire`, `audit-verify` не установлены. | M | Бэкап и явное разрешение человека; локальные правки (`AGENTS.md`, `bin/docs-lint`) |
+| P0 | `gate-shell-hotfix-p0` | OpenCode 2.4.3 переименовал `bash` → `shell`; добавить `shell` в native allowlist + regression, исправить исходник кита, вернуть live-плагин в managed | S | — |
+| P0 | `release-0.9.1-p0` | Контракт + DoD-evidence + тег 0.9.1 + матрица совместимости (OpenCode 2.2.5/2.4.3, OMOS 3.0.6/3.0.8); 0.9.0 без тега и evidence на HEAD | S/M | gate-shell-hotfix |
+| P0 | `gate-mcp-policy-p0` | Non-file MCP (`jupyter_*`, `hf_*`, `arxiv_*`, `context7_*`, `gh_grep_*`) блокируются fail-closed; ADR + project allowlist non-file tools | M | gate-shell-hotfix |
 | P0 | `pilot-adoption-p0` | Первый реальный пилот вне `optflow-seg`: установка, `spec-new`, approve, контракт, DoD, retire; отчёт о трении и список фиксов. | M | Человек выбирает проект и разрешает установку |
+| P1 | `install-migration-p0` | Plan-file миграция manifest-less target; сейчас 32 conflict-unmanaged и 18 `--replace` вручную | M | release-0.9.1 |
 | P1 | `evidence-namespace-p0` | `verify/<slug>/<id>.json` + dual-read legacy + copy-only миграция; обновить `spec-status`, `dod-run`, `wave-run`, `docs-lint`, `check_portability`, CI. Закрывает плоский store и cross-lane same-id. | L | — |
 | P1 | `supply-hardening-p0` | Блокировка параллельного `apply` (flock), `--empty-trash`, политика lockfile/`--frozen`, решение по case-insensitive FS. | M | — |
 | P1 | `lane-followups-p0` | `spec-preflight` читает lane policy; guard/cleanup для removed-lane legacy. | M | — |
+| P2 | `appends-math-p1` | Решить, входит ли LaTeX-блок в custom appends или только в AGENTS/skill; live держит 5 локальных override | S | — |
 | P2 | `supply-restructure-p0` | File↔directory restructure: repair/миграция или формальное решение «не поддерживаем». | M/L | — |
 | P2 | `docs-assurance-p0` | `docs-fresh` в CI; optional DoD для `profile: release`; решение по ADR-контенту; убрать историческую P1-формулировку README (wave-дедуп уже есть). | S/M | — |
 | P2 | `release-1.0-p0` | Политика совместимости CLI/схем, deprecation, upgrade/uninstall, security-model statement, LICENSE, `ARCH.md` кита, финальная синхронизация docs. | M | Human docs/ARCH/LICENSE |
@@ -44,8 +56,10 @@ Windows/case-insensitive runtime (пока документируем как н�
 
 1. `docs/**` — обновить pre-0.8.0 тексты (см. `DEBT.md`) или явно принять их.
 2. Выбрать пилотный проект (не `optflow-seg`) и разрешить установку.
-3. Решить судьбу 29 локальных коммитов: push/CI или оставить локально.
+3. `0.9.1`: approve контракт, тег и push; после фикса плагина вернуть live
+   `plugins/spec-gate.ts` в managed (`--manage` + `--replace`).
 4. `ARCH.md` кита и `LICENSE` — объявить политику и лицензию.
+5. Решить судьбу LaTeX в appends и 7 local-override в live-конфиге.
 
 ## Архив
 
