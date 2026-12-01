@@ -6,7 +6,7 @@ description: Утвердить .slim/spec (человеческий Zero-Code G
 
 Аргументы: `$ARGUMENTS`
 
-!`~/.config/opencode/bin/spec-approve $ARGUMENTS`
+!`CONFIG_ROOT="${OPENCODE_CONFIG:-$HOME/.config/opencode}"; "$CONFIG_ROOT/bin/spec-approve" --human-tui $ARGUMENTS`
 
 Формы вызова:
 

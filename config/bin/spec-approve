@@ -1535,6 +1535,7 @@ def parse_args(args: list[str]) -> dict:
         "strict": False,
         "migrate_approvals": False,
         "prune_legacy": False,
+        "human_tui": False,
         "approvals_dir": None,
     }
     index = 0
@@ -1560,6 +1561,10 @@ def parse_args(args: list[str]) -> dict:
             opts["migrate_approvals"] = True
         elif arg == "--prune-legacy":
             opts["prune_legacy"] = True
+        elif arg == "--human-tui":
+            # Set only by the human-facing TUI command; still not a security
+            # boundary (see the module docstring).
+            opts["human_tui"] = True
         elif arg == "--approvals-dir":
             index += 1
             if index >= len(args):
@@ -1589,6 +1594,7 @@ def _main(argv: list[str]) -> int:
     # remains usable without a TTY.
     if (
         not opts["list"]
+        and not opts["human_tui"]
         and not sys.stdin.isatty()
         and os.environ.get("SPEC_GATE_TEST_NONINTERACTIVE") != "1"
     ):

@@ -341,7 +341,8 @@ LOC здесь не фиксируются (они гниют): `wc -l <path>` �
   (read-only). Только человеку: `spec-approve` (write modes;
   `--restamp`, `--record-missing`, `--include-done`,
   `--migrate-approvals`/`--prune-legacy`; mutating modes require an interactive
-  TTY and are refused non-interactively), `spec-revoke`,
+  TTY and are refused non-interactively; the TUI command passes its explicit
+  `--human-tui` path), `spec-revoke`,
   `spec-retire --force`/standing, `gate-off`/`gate-on`, `/spec-approve` и
   `/spec-retire` в TUI.
 
@@ -456,7 +457,7 @@ plan/apply/verify, включая `agents` и `agents-custom`).
 
 | `файл:line` | Что заменить |
 |---|---|
-| `config/command/spec-approve.md:9` | Абсолютный путь в `!`-строке TUI-команды — на путь целевой машины. **Правит только человек**: файл лежит в `deny`-зоне `config/command/**`, агент писать в него не вправе (GOV-2). |
+| `config/command/spec-approve.md`, `spec-retire.md` | TUI-команды используют `OPENCODE_CONFIG` (fallback `~/.config/opencode`); для нестандартного target задайте переменную. **Правит только человек**: `config/command/**` — human-owned. |
 | `config/AGENTS.md` | **Legacy snapshot**, не дефолт: верхний баннер, старые host/preset/roster. Замените на проектный `AGENTS.md` + `config/templates/AGENTS.snippet.md`. |
 | `examples/legacy/opencode.json` | Старые провайдеры/MCP и ключ `plugin`; не копировать. Для проекта — свой `opencode.json` с `plugins`. |
 | `examples/legacy/oh-my-opencode-slim.json` | Старый preset `big-pickle`/4 агента; не копировать. Модели и roster — project-owned. |

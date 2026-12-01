@@ -45,7 +45,7 @@
     "bin/spec-approve": {
       "mode": "0755",
       "pack": "core",
-      "sha256": "96c8705083fe9d43de0438d6da3c89d78737b1d39605e0270fbaa4b44611617f",
+      "sha256": "3648bb3ccce51ed67e9cb8ac1d7f78d5d0be308e83cc0648247dad559df3a409",
       "source": "config/bin/spec-approve",
       "type": "file"
     },
@@ -101,14 +101,14 @@
     "command/spec-approve.md": {
       "mode": "0644",
       "pack": "core",
-      "sha256": "9f7abba03939ecce05e10aebddca19b1a4a14155fdbdfea4797ef39c6297a3de",
+      "sha256": "2763debb4f3712cb4d3b77ad9737451f2e71836edc43107b78be619fd05a1720",
       "source": "config/command/spec-approve.md",
       "type": "file"
     },
     "command/spec-retire.md": {
       "mode": "0644",
       "pack": "core",
-      "sha256": "8df9e8d6c31a4d6aa1841f7d85da5196c61a831c4e6148a2377e27ffe704e0fe",
+      "sha256": "0f9d830291d78e8f619ea88a4c629b26ce95cfe3c449700a393f387c0cef80e0",
       "source": "config/command/spec-retire.md",
       "type": "file"
     },

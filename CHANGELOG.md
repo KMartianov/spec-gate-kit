@@ -40,7 +40,7 @@ portable scaffold.
   repeated `--select` values are combined for dependency warnings.
 
 ### Verification
-- 917 pytest, 56 TS, `check_portability agents/skills/config/paths/install`
+- 918 pytest, 56 TS, `check_portability agents/skills/config/paths/install`
   clean, fresh user/project installs verified.
 
 ## [0.8.3] — 2026-12-01

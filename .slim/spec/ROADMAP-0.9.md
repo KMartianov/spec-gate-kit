@@ -23,7 +23,7 @@
 ## Acceptance gates
 
 - [x] TS gate tests green, including new negative cases (56/56).
-- [x] pytest CLI green, including `spec-approve` non-interactive refusal (917).
+- [x] pytest CLI green, including `spec-approve` non-interactive refusal (918).
 - [x] `check_portability agents/skills/config/paths/install` clean.
 - [x] `kit.py build --check` clean.
 - [x] Fresh install `core,skills,agents,agents-custom,skills-local` verify clean (50 files; user + project layouts).

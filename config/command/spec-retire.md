@@ -6,7 +6,7 @@ description: Перевести DONE-контракт в .slim/spec/archive/** (
 
 Аргументы: `$ARGUMENTS`
 
-!`~/.config/opencode/bin/spec-retire $ARGUMENTS`
+!`CONFIG_ROOT="${OPENCODE_CONFIG:-$HOME/.config/opencode}"; "$CONFIG_ROOT/bin/spec-retire" $ARGUMENTS`
 
 Формы вызова:
 

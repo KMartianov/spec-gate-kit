@@ -1911,6 +1911,20 @@ def test_non_interactive_list_is_allowed(tmp_path: Path) -> None:
     assert records(approvals) == []
 
 
+def test_human_tui_flag_allows_the_tui_command_path(tmp_path: Path) -> None:
+    """The TUI command passes ``--human-tui``; it is not an agent API."""
+    root = make_repo(tmp_path)
+    approvals = tmp_path / "approvals"
+    make_spec(root / ".slim" / "spec" / "alpha.md")
+
+    result = run_without_tty(root, approvals, noninteractive_env(), "alpha", "--human-tui")
+
+    assert result.returncode == 0, result.stderr
+    assert "approved " in result.stdout
+    assert "alpha.md" in result.stdout
+    assert records(approvals)
+
+
 def test_documented_test_hook_lifts_the_tty_guard(tmp_path: Path) -> None:
     """``SPEC_GATE_TEST_NONINTERACTIVE=1`` is the only non-TTY way in."""
     root = make_repo(tmp_path)
