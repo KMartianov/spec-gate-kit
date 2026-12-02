@@ -1,4 +1,4 @@
-# ROADMAP 0.10 — от 0.9.0 к 1.0
+# ROADMAP 0.10 — от 0.9.1 к 1.0
 
 - **Статус спецификации:** `roadmap`
 - **Дата:** 2026-12-02
@@ -6,8 +6,8 @@
 - **Роль файла:** индекс работ. Это **не контракт**: он не несёт
   `scope`-мандата и `dod`-контура, не даёт права писать код и не является
   обещанием поставки.
-- **База:** `0.9.0`, HEAD `9e5f75f`; CI зелёный (918 pytest, 56 TS);
-  live self-host выполнен 2026-12-02.
+- **База:** `0.9.1` (tag `0.9.1`, evidence `8f55a78`); локальный CI зелёный
+  (918 pytest, 56 TS); live self-host — 0.9.1, 44 managed + 6 overrides.
 - **Интеграция:** kit публикует только generic `INTEGRATION.md` + `MANIFEST.json`;
   Oclab/bwrap-интеграция и её план ведутся в composition-слое, **не** в kit.
 
@@ -15,59 +15,49 @@
 
 | Что | Факт |
 |---|---|
-| Kit | `VERSION=0.9.0`; рабочих контрактов нет; очередь пуста |
-| CI | GitHub Actions `success` на HEAD; локальный replay — 918 pytest, 56 TS, `install.sh --verify` fresh-target clean |
-| Live `~/.config/opencode` | 43 managed + 7 local-override; `install.sh --verify` — clean |
-| Live overrides | `plugins/spec-gate.ts` (патч `"shell"`), `orchestrator_append.md`, 5 custom appends (`docs-writer`, `cpp-expert`, `python-expert`, `math-verifier`, `ml-expert`) |
-| Release | тег только `0.2.0`; `0.9.0` не тегирован |
+| Kit | `VERSION=0.9.1`; активных контрактов нет (0.9.1 specs в archive); очередь пуста |
+| CI | GitHub Actions `success` на 0.9.0-HEAD; локальный 0.9.1 replay — 918 pytest, 56 TS, все portability checks rc=0 |
+| Live `~/.config/opencode` | 44 managed + 6 local-override; `install.sh --verify` — clean; kit 0.9.1 |
+| Live overrides | `orchestrator_append.md`, 5 custom appends (`docs-writer`, `cpp-expert`, `python-expert`, `math-verifier`, `ml-expert`); плагин и `docs-lint` — managed |
+| Release | tag `0.9.1` на evidence-коммите `8f55a78`; `0.9.0` остаётся историческим |
 | Процесс 0.9.0 | закрыт по чек-листу `ROADMAP-0.9.md` под `GATE-OFF`, без контракта и `verify/<id>.json` на HEAD |
+| Процесс 0.9.1 | контракты + human approve + `dod-run` + evidence + tag; live reconcile выполнен |
 | 1.0-ассеты | нет `LICENSE`, нет `ARCH.md` кита |
 | Документация | `docs/**` содержит pre-0.8.0 тексты (GOV-2, правит человек); `docs-fresh` не в CI |
 
 ## 1. Что осталось исправить
 
-### 1.1. Совместимость гейта с OpenCode 2.4.3 — P0
+### 1.1. Non-file MCP/tool policy — P0
 
-**Факт.** OpenCode 2.4.3 переименовал native-tool `bash` → `shell`.
-`NON_FILE_WRITER_TOOLS` содержит `bash`, но не `shell`
-(`config/plugins/spec-gate.ts:154`), а неизвестный tool без разбираемых путей
-блокируется fail-closed (`config/plugins/spec-gate.ts:1567-1575`). Live-гейт
-0.9.0 блокировал каждый `shell`-вызов; исправлено только в live как
-`local-override`, исходник кита всё ещё содержит дефект. Тесты гоняют `bash`,
-но не `shell` (`config/plugins/__tests__/spec-gate.test.ts:1487`).
+**Исправлено в 0.9.1.** `shell` и `opencode_session_move` добавлены в
+`NON_FILE_WRITER_TOOLS`; regression-тесты зелёные; live-плагин снова managed
+(`plugins/spec-gate.ts`, hash `957cf922…`). Тег `0.9.1` на evidence `8f55a78`.
 
-**Следствие того же правила.** Любой non-file tool вне allowlist блокируется в
+**Осталось.** Любой non-file tool вне allowlist по-прежнему блокируется в
 gated-проекте: `jupyter_*` (включая `execute_cell`/`use_notebook`), `hf_*`,
 `arxiv_*`, `context7_*`, `gh_grep_*`, вероятно `opencode_*`/`automation_*`.
-Это не проверено live-тестом, но прямо следует из порядка `evaluate()`:
-read-only allowlist → извлечение путей → `NON_FILE_WRITER_TOOLS`/memory →
-fail-closed. Для конфигурации с MCP это регрессия UX.
+Это следует из порядка `evaluate()`: read-only allowlist → извлечение путей →
+`NON_FILE_WRITER_TOOLS`/memory → fail-closed. Для конфигурации с MCP это
+регрессия UX.
 
 **Решение требует выбора:**
 - либо явный **project allowlist** non-file tools (default-deny), например
   `.slim/gate.json`/`ARCH.md` policy, с аудитом;
 - либо ослабить fail-closed до «блокировать неизвестные writer-like имена»,
   оставив явный allowlist для остальных;
-- native `shell`/Code-Mode остаются документированным bypass, как и раньше.
+- native `shell`/Code-Mode остаются документированным bypass.
 
-**Acceptance:** regression-тест с tool `shell`; тест с representative MCP
-(`jupyter`/`hf`/`arxiv`/`context7`/`gh_grep`); неизвестный writer по-прежнему
-fail-closed; ADR о политике non-file tools; live-smoke в gated-проекте;
-`kit.py build --check`; 0.9.1.
+**Acceptance:** тест с representative MCP (`jupyter`/`hf`/`arxiv`/`context7`/
+`gh_grep`); неизвестный writer по-прежнему fail-closed; ADR о политике
+non-file tools; live-smoke в gated-проекте; `kit.py build --check`.
 
-### 1.2. Release 0.9.1 без процесса 0.9.0 — P0
+### 1.2. Release 0.9.1 — DONE
 
-**Факт.** `0.9.0` не имеет тега, контракта и committed DoD-evidence на HEAD;
-`verify/` заканчивается на `e880f29`. Для кита, который требует «DONE
-зарабатывается артефактами», это процессный долг. После установки live
-плагин — `local-override`, значит будущий `apply` из 0.9.0 вернёт `shell`-баг.
-
-**Acceptance:** draft-спека `release-0.9.1-p0` с `scope`/`dod`; человеческий
-approve; чистый worktree; `dod-run` на HEAD; commit `verify/**`; тег `0.9.1`;
-CHANGELOG; матрица совместимости (OpenCode 2.2.5/2.4.3, OMOS 3.0.6/3.0.8);
-reconcile live: после фикса исходника
-`install.sh --apply --manage plugins/spec-gate.ts --replace plugins/spec-gate.ts`
-и `--verify` без override для плагина.
+Tag `0.9.1` на evidence-коммите `8f55a78`; `gate-shell-hotfix-p0` — 3/3,
+`release-0.9.1-p0` — 9/9; live reconcile выполнен (44 managed + 6 overrides).
+Both specs retired в `.slim/spec/archive/`. Следующий релиз 0.10 должен
+повторить тот же процесс: контракт → human approve → `dod-run` → evidence →
+tag; без `GATE-OFF` на релизном прогоне.
 
 ### 1.3. Миграция manifest-less target — P1
 
@@ -110,9 +100,7 @@ reconcile live: после фикса исходника
 
 | P | Slug | Результат | Размер | Зависит от |
 |---|---|---|---|---|
-| P0 | `gate-shell-hotfix-p0` | `"shell"` и `"opencode_session_move"` в native allowlist + regression; исправленный live-плагин | S | — |
-| P0 | `release-0.9.1-p0` | контракт + DoD-evidence + тег 0.9.1 + compatibility matrix | S/M | shell hotfix |
-| P0 | `gate-mcp-policy-p0` | ADR + project allowlist non-file tools; MCP не блокируются молча | M | shell hotfix |
+| P0 | `gate-mcp-policy-p0` | ADR + project allowlist non-file tools; MCP не блокируются молча | M | 0.9.1 |
 | P1 | `install-migration-p0` | plan-file миграция manifest-less target | M | 0.9.1 |
 | P1 | `pilot-adoption-p0` | первый пилот + отчёт о трении | M | 0.9.1 |
 | P1 | `evidence-namespace-p0` | namespaced `verify/` + dual-read | L | pilot feedback |
@@ -128,8 +116,7 @@ reconcile live: после фикса исходника
 
 **Порядок волн:**
 
-1. **0.9.1 (сейчас):** `gate-shell-hotfix-p0` → `release-0.9.1-p0`;
-   параллельно ADR для `gate-mcp-policy-p0`.
+1. **0.9.1 — DONE:** tag `0.9.1` @ `8f55a78`; evidence 3/3 + 9/9; live reconcile.
 2. **0.10:** `gate-mcp-policy-p0` + `install-migration-p0` +
    `workspace-boundary-p0` + `integration-manifest-p0`; затем `pilot-adoption-p0`.
 3. **0.11:** `evidence-namespace-p0`, `supply-hardening-p0`,
@@ -166,13 +153,13 @@ Windows/case-insensitive runtime (пока документируем как н�
 3. `ARCH.md` кита и `LICENSE` — объявить политику и лицензию.
 4. Решить судьбу локальных appends: оставить LaTeX-only override или
    merge-ить ролевые тексты кита.
-5. После 0.9.1 — approve контракта и тега; push релиза.
+5. Push release `0.9.1` (master + tag) when ready; remote is the trust boundary.
 6. Oclab/bwrap-интеграция — отдельный composition-слой; kit публикует только
    `INTEGRATION.md`/`MANIFEST.json` и не ведёт oclab-контракт.
 
 ## 6. Критерии выхода 1.0
 
-- Нет открытых P0; `gate-shell`/MCP-политика закрыты и покрыты тестами.
+- Нет открытых P0; `gate-shell` закрыт, MCP-политика закрыта и покрыта тестами.
 - Пилот пройден; отчёт о трении обработан.
 - 1.0-контракт с DoD-evidence, тег, CHANGELOG, `LICENSE`, `ARCH.md`.
 - `docs/**` синхронизирован или явно принят человеком.

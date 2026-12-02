@@ -18,7 +18,8 @@
 
 | Slug | Дата | Результат |
 |---|---|---|
-| `selfhost-supply-p0` | 2026-12-02 | Live `~/.config/opencode` переведён на managed supply 0.9.0: 43 managed + 7 local-override, `install.sh --verify` clean. Остаток — plugin override после `shell`-фикса, см. `gate-shell-hotfix-p0`/`release-0.9.1-p0` в `ROADMAP-0.10.md`. |
+| `selfhost-supply-p0` | 2026-12-02 | Live `~/.config/opencode` переведён на managed supply: 0.9.1, 44 managed + 6 local-override, `install.sh --verify` clean. Плагин и `docs-lint` — managed. |
+| `gate-shell-hotfix-p0` + `release-0.9.1-p0` | 2026-12-02 | Tag `0.9.1` @ `8f55a78`; DoD 3/3 + 9/9; contracts archived; live 0.9.1. |
 
 ## Очередь
 
@@ -34,13 +35,11 @@
 
 | Приоритет | Slug | Суть | Размер | Блокер |
 |---|---|---|---|---|
-| P0 | `gate-shell-hotfix-p0` | OpenCode 2.4.3 переименовал `bash` → `shell`; добавить `shell` и `opencode_session_move` в native allowlist + regression, исправить исходник кита, вернуть live-плагин в managed | S | — |
-| P0 | `release-0.9.1-p0` | Контракт + DoD-evidence + тег 0.9.1 + матрица совместимости (OpenCode 2.2.5/2.4.3, OMOS 3.0.6/3.0.8); 0.9.0 без тега и evidence на HEAD | S/M | gate-shell-hotfix |
-| P0 | `gate-mcp-policy-p0` | Non-file MCP (`jupyter_*`, `hf_*`, `arxiv_*`, `context7_*`, `gh_grep_*`) блокируются fail-closed; ADR + project allowlist non-file tools | M | gate-shell-hotfix |
+| P0 | `gate-mcp-policy-p0` | Non-file MCP (`jupyter_*`, `hf_*`, `arxiv_*`, `context7_*`, `gh_grep_*`) блокируются fail-closed; ADR + project allowlist non-file tools | M | 0.9.1 |
 | P0 | `pilot-adoption-p0` | Первый реальный пилот вне `optflow-seg`: установка, `spec-new`, approve, контракт, DoD, retire; отчёт о трении и список фиксов. | M | Человек выбирает проект и разрешает установку |
-| P1 | `install-migration-p0` | Plan-file миграция manifest-less target; сейчас 32 conflict-unmanaged и 18 `--replace` вручную | M | release-0.9.1 |
-| P1 | `workspace-boundary-p0` | V2 `permissions`/`policies` + plugin: внешнее чтение `ask`, внешняя запись hard deny, `session.move` — единственный способ сменить writable-корень | M | release-0.9.1 |
-| P1 | `integration-manifest-p0` | Generic consumer-интерфейс kit: `INTEGRATION.md` + `MANIFEST.json` (packs, paths, env, version, plugin discovery), без Oclab/bwrap-специфики | S/M | release-0.9.1 |
+| P1 | `install-migration-p0` | Plan-file миграция manifest-less target; сейчас 32 conflict-unmanaged и 18 `--replace` вручную | M | 0.9.1 |
+| P1 | `workspace-boundary-p0` | V2 `permissions`/`policies` + plugin: внешнее чтение `ask`, внешняя запись hard deny, `session.move` — единственный способ сменить writable-корень | M | 0.9.1 |
+| P1 | `integration-manifest-p0` | Generic consumer-интерфейс kit: `INTEGRATION.md` + `MANIFEST.json` (packs, paths, env, version, plugin discovery), без Oclab/bwrap-специфики | S/M | 0.9.1 |
 | P1 | `evidence-namespace-p0` | `verify/<slug>/<id>.json` + dual-read legacy + copy-only миграция; обновить `spec-status`, `dod-run`, `wave-run`, `docs-lint`, `check_portability`, CI. Закрывает плоский store и cross-lane same-id. | L | — |
 | P1 | `supply-hardening-p0` | Блокировка параллельного `apply` (flock), `--empty-trash`, политика lockfile/`--frozen`, решение по case-insensitive FS. | M | — |
 | P1 | `lane-followups-p0` | `spec-preflight` читает lane policy; guard/cleanup для removed-lane legacy. | M | — |
@@ -58,10 +57,9 @@ Windows/case-insensitive runtime (пока документируем как н�
 
 1. `docs/**` — обновить pre-0.8.0 тексты (см. `DEBT.md`) или явно принять их.
 2. Выбрать пилотный проект (не `optflow-seg`) и разрешить установку.
-3. `0.9.1`: approve контракт, тег и push; после фикса плагина вернуть live
-   `plugins/spec-gate.ts` в managed (`--manage` + `--replace`).
+3. `0.9.1`: approve/tag/live reconcile — DONE; остался push (master + tag).
 4. `ARCH.md` кита и `LICENSE` — объявить политику и лицензию.
-5. Решить судьбу LaTeX в appends и 7 local-override в live-конфиге.
+5. Решить судьбу LaTeX в appends и 6 local-override в live-конфиге.
 6. Oclab/bwrap-интеграция — только composition-слой; решить, куда перенести
    `research/OCLAB-REQUEST.md`/`OCLAB-PREREQ-PLAN.md` (kit их не поддерживает).
 
@@ -69,6 +67,8 @@ Windows/case-insensitive runtime (пока документируем как н�
 
 | Slug | Причина |
 |---|---|
+| `release-0.9.1-p0` | завершён 0.9.1 (DoD `8f55a78`; tag `0.9.1`); release prep + evidence + live reconcile, 44 managed + 6 overrides |
+| `gate-shell-hotfix-p0` | завершён 0.9.1 (DoD `8f55a78`; tag `0.9.1`); `shell`/`opencode_session_move` non-file tools |
 | `agents-upstream-sync-p0` | завершён 0.8.3 (DoD e880f29; evidence commit e850d4d); external OMOS 3.0.8 split: 5 built-in appends + 5 custom, `agents-custom`, `custom-agents.example.json`, 4 kit skills + 9 local, no vendored bundled skills, `check_portability skills`, installer warnings |
 | `agents-pack-sync-p0` | завершён 0.8.2 (DoD db4c29d; evidence commit db4c29d); explicit agents include, compact orchestrator prompt, docs-writer, skills, AGENTS snippet, legacy snapshots, portability checker/tests |
 | `managed-supply-fix-p0` | завершён 0.6.0 (DoD b18c698; evidence commit 8ce5cf0, DONE сохранился под hybrid); schema v2/selection/verify/adopt/manage |
