@@ -1,6 +1,7 @@
 # gate-shell-hotfix-p0 — native non-file tools
 
-- **Статус спецификации:** `draft`
+- **Статус спецификации:** `approved`
+- **Утверждено:** 2026-12-02T01:24:49.896828+00:00 (human)
 - **Дата создания:** 2026-12-02
 - **Автор:** orchestrator
 - **Целевая ветка / worktree:** `autonomy/0.10` / `/home/asdcxfrt/TMP_Opencode/spec-gate-kit-autonomy`

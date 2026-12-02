@@ -1,6 +1,7 @@
 # release-0.9.1-p0 — hotfix release with evidence
 
-- **Статус спецификации:** `draft`
+- **Статус спецификации:** `approved`
+- **Утверждено:** 2026-12-02T01:24:50.121645+00:00 (human)
 - **Дата создания:** 2026-12-02
 - **Автор:** orchestrator
 - **Целевая ветка / worktree:** `autonomy/0.10` / `/home/asdcxfrt/TMP_Opencode/spec-gate-kit-autonomy`
