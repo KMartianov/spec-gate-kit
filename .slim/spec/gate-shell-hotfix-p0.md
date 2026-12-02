@@ -147,7 +147,8 @@ const NON_FILE_WRITER_TOOLS = new Set([
 - [ ] `scope` покрывает изменяемые файлы.
 - [ ] `shell` и `opencode_session_move` в `NON_FILE_WRITER_TOOLS`.
 - [ ] Regression-тесты зелёные; неизвестный writer блокируется.
-- [ ] `python3 -m pytest config/bin/tests -q` — 0.
+- [ ] Полный `pytest` — DoD-чек контракта `release-0.9.1-p0` (один владелец
+  тяжёлого прогона); здесь не дублируется.
 - [ ] `python3 config/tools/gov/kit.py build --check` — clean.
 - [ ] `python3 config/bin/docs-lint` — без ERROR.
 - [ ] Live-плагин после release снова managed, без `local-override`.
@@ -156,7 +157,6 @@ const NON_FILE_WRITER_TOOLS = new Set([
 {
   "checks": [
     {"id": "gate-shell-hotfix-node", "cmd": "node --test config/plugins/__tests__/spec-gate.test.ts"},
-    {"id": "gate-shell-hotfix-pytest", "cmd": "python3 -m pytest config/bin/tests -q"},
     {"id": "gate-shell-hotfix-manifest", "cmd": "python3 config/tools/gov/kit.py build --check"},
     {"id": "gate-shell-hotfix-docs-lint", "cmd": "python3 config/bin/docs-lint"}
   ]
