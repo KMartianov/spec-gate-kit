@@ -1,7 +1,8 @@
 # Oclab contract evidence — 2026-12-02
 
 Источник: read-only lane `explorer` по `autonomy/0.10`; live OpenCode 2.4.3.
-Не контракт; заметки для `oclab-contract-p0` и правки `research/OCLAB-REQUEST.md`.
+Compose-owned evidence: не контракт kit и не часть `oclab-contract-p0` (этот
+пункт из kit-roadmap удалён; интеграционный контракт живёт в composition-слое).
 
 ## 1. Plugin discovery
 

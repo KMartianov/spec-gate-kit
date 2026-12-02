@@ -8,7 +8,8 @@
   обещанием поставки.
 - **База:** `0.9.0`, HEAD `9e5f75f`; CI зелёный (918 pytest, 56 TS);
   live self-host выполнен 2026-12-02.
-- **План предусловий Oclab/bwrap:** `.slim/spec/OCLAB-PREREQ-PLAN.md`.
+- **Интеграция:** kit публикует только generic `INTEGRATION.md` + `MANIFEST.json`;
+  Oclab/bwrap-интеграция и её план ведутся в composition-слое, **не** в kit.
 
 ## 0. Состояние на входе
 
@@ -118,24 +119,23 @@ reconcile live: после фикса исходника
 | P1 | `supply-hardening-p0` | flock, trash, lockfile, FS policy | M | — |
 | P1 | `lane-followups-p0` | preflight lane policy + legacy cleanup | M | — |
 | P1 | `workspace-boundary-p0` | V2 `permissions`/`policies` + plugin: external read `ask`, external edit hard deny, `session.move` — единственный способ сменить writable-корень; тест-матрица | M | 0.9.1 |
-| P1 | `oclab-contract-p0` | Канонический контракт kit↔oclab: `plugins/` vs `plugin`, V2 `permissions`, список артефактов/хешей, root/approvals/audit, fixture `.opencode` | M | 0.9.1 |
+| P1 | `integration-manifest-p0` | Generic consumer-интерфейс kit: `INTEGRATION.md` + `MANIFEST.json` (packs, paths, env, version, plugin discovery), без Oclab/bwrap-специфики | S/M | 0.9.1 |
 | P2 | `appends-math-p1` | политика LaTeX в appends/AGENTS | S | — |
 | P2 | `docs-assurance-p0` | docs-fresh в CI, ADR, release profile | S/M | — |
 | P2 | `supply-restructure-p0` | file↔dir решение/миграция | M/L | — |
-| P2 | `sandbox-workspace-p0` | bwrap: RW-cwd/RO-rest, dynamic bind on move, read broker при hard read; R6/R8/R10 | L | oclab-contract, workspace-boundary |
 | P2 | `release-1.0-p0` | LICENSE/ARCH, compat/deprecation, upgrade/uninstall | M | P0/P1 закрыты |
-| P3 | внешние | oclab HARD-субстрат, Napalm adapter | — | внешние проекты |
+| P3 | внешние | Oclab и Napalm — отдельные проекты/слои; kit их не планирует и не содержит их кода | — | внешние проекты |
 
 **Порядок волн:**
 
 1. **0.9.1 (сейчас):** `gate-shell-hotfix-p0` → `release-0.9.1-p0`;
    параллельно ADR для `gate-mcp-policy-p0`.
 2. **0.10:** `gate-mcp-policy-p0` + `install-migration-p0` +
-   `workspace-boundary-p0` + `oclab-contract-p0`; затем `pilot-adoption-p0`.
+   `workspace-boundary-p0` + `integration-manifest-p0`; затем `pilot-adoption-p0`.
 3. **0.11:** `evidence-namespace-p0`, `supply-hardening-p0`,
    `lane-followups-p0` — можно тремя lane, write scopes не пересекаются.
 4. **0.12:** `appends-math-p1`, `docs-assurance-p0`,
-   `supply-restructure-p0`, `sandbox-workspace-p0`.
+   `supply-restructure-p0`.
 5. **1.0:** `release-1.0-p0` + внешние; только после пилота и закрытых P0.
 
 ## 3. Правила работы
@@ -167,6 +167,8 @@ Windows/case-insensitive runtime (пока документируем как н�
 4. Решить судьбу локальных appends: оставить LaTeX-only override или
    merge-ить ролевые тексты кита.
 5. После 0.9.1 — approve контракта и тега; push релиза.
+6. Oclab/bwrap-интеграция — отдельный composition-слой; kit публикует только
+   `INTEGRATION.md`/`MANIFEST.json` и не ведёт oclab-контракт.
 
 ## 6. Критерии выхода 1.0
 

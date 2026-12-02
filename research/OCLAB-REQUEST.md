@@ -1,5 +1,11 @@
 # Feature Request к oclab: HARD-субстрат под spec-gate-kit (Zero-Code Gate)
 
+> **Historical draft / compose-owned.** Этот запрос **не** поддерживается
+> `spec-gate-kit` и не является контрактом kit. Канонический integration-контракт
+> принадлежит composition-слою (конфиг/сборка OpenCode); kit публикует только
+> generic artifact manifest (`INTEGRATION.md` + `MANIFEST.json`). Файл оставлен
+> как исторический черновик.
+
 > Черновик. Status: draft (ожидает утверждения человеком перед отправкой в oclab).
 > Автор: oracle (M-series, Ф3). Grounded в `spec-gate-kit` и `opencode-lab` @ 2026-10-01.
 
