@@ -1489,6 +1489,11 @@ test("50. non-file writers stay allowed without a path: bash and the memory grap
   // gated writer (the honest limitation of this soft guardrail).
   await expectAllowed(P.gated, "bash", { command: "ls src" })
 
+  // OpenCode 2.4.3 renamed `bash` to `shell`; `opencode_session_move` carries no
+  // file target either and is the sanctioned way to change the writable root.
+  await expectAllowed(P.gated, "shell", { command: "ls src" })
+  await expectAllowed(P.gated, "opencode_session_move", { directory: "/tmp/example" })
+
   // Memory MCP graph operations have no filesystem target.
   await expectAllowed(P.gated, "create_entities", {
     entities: [{ name: "x", entityType: "note", observations: [] }],

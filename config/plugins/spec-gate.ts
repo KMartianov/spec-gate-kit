@@ -153,7 +153,9 @@ const WRITER_NAME_RE = /write|replace|insert|append|rename|delete|remove|create|
  */
 const NON_FILE_WRITER_TOOLS = new Set([
   "bash",
+  "shell",
   "execute",
+  "opencode_session_move",
   "acp_run",
   "interview_submit_state",
   "wait_for_user",

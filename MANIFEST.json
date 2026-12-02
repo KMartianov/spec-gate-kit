@@ -185,7 +185,7 @@
     "plugins/spec-gate.ts": {
       "mode": "0644",
       "pack": "core",
-      "sha256": "7d4d69419e5502238904fa4b86ca30646cbc1f90aac35756b1bac377a0179b02",
+      "sha256": "957cf922d7adac794b017e0b3a0ddc45e752d70f813493d10dddb09de26d451b",
       "source": "config/plugins/spec-gate.ts",
       "type": "file"
     },
