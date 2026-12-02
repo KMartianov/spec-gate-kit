@@ -1,0 +1,16 @@
+{
+  "check": "gate-shell-hotfix-manifest",
+  "cmd": "python3 config/tools/gov/kit.py build --check",
+  "exit_code": 0,
+  "started_at": "2026-12-02T01:25:38.997012+00:00",
+  "finished_at": "2026-12-02T01:25:39.156061+00:00",
+  "duration_s": 0.159,
+  "spec": ".slim/spec/gate-shell-hotfix-p0.md",
+  "spec_sha256": "78caff2d12c8e11e859e809df351e1fc87a989809c4006caefafb7dab1f5dc48",
+  "tail": "build --check: clean (/home/asdcxfrt/TMP_Opencode/spec-gate-kit-autonomy/MANIFEST.json)\n",
+  "git_head": "b73460b4e5eed5a891254cee45dee80d217d41c0",
+  "tree_dirty": false,
+  "scope_sha256": "2f1b81eed7e8f8e5f8bd704377d96218815b6a1aeca8ee34a428deeb6d5d66a7",
+  "scope_digest_algo": "v2",
+  "scope_dirty": false
+}

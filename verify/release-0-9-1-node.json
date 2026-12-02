@@ -1,0 +1,16 @@
+{
+  "check": "release-0-9-1-node",
+  "cmd": "node --test config/plugins/__tests__/spec-gate.test.ts",
+  "exit_code": 0,
+  "started_at": "2026-12-02T01:25:39.474430+00:00",
+  "finished_at": "2026-12-02T01:25:44.424880+00:00",
+  "duration_s": 4.95,
+  "spec": ".slim/spec/release-0.9.1-p0.md",
+  "spec_sha256": "9b96facd12eeeb9a6ffed6ae85cff0df3b802d790ba394fa71fed720e5cd8657",
+  "tail": " without any .slim/spec fails closed at the lane top\n  ---\n  duration_ms: 77.215507\n  type: 'test'\n  ...\n# Subtest: 49. unknown writer with no parseable path (copy) is BLOCKED (fail-closed)\nok 49 - 49. unknown writer with no parseable path (copy) is BLOCKED (fail-closed)\n  ---\n  duration_ms: 0.98719\n  type: 'test'\n  ...\n# Subtest: 50. non-file writers stay allowed without a path: bash and the memory graph\nok 50 - 50. non-file writers stay allowed without a path: bash and the memory graph\n  ---\n  duration_ms: 0.568149\n  type: 'test'\n  ...\n# Subtest: 51. opencode.json and AGENTS.md are gate-control, including canonical aliases\nok 51 - 51. opencode.json and AGENTS.md are gate-control, including canonical aliases\n  ---\n  duration_ms: 168.427518\n  type: 'test'\n  ...\n# Subtest: 52. findRoot has no depth cap: a root 40 levels above the target is found\nok 52 - 52. findRoot has no depth cap: a root 40 levels above the target is found\n  ---\n  duration_ms: 12.602986\n  type: 'test'\n  ...\n# Subtest: 53. a non-dangling .slim/spec symlink cannot inherit the spec-dir exemption\nok 53 - 53. a non-dangling .slim/spec symlink cannot inherit the spec-dir exemption\n  ---\n  duration_ms: 350.93046\n  type: 'test'\n  ...\n# Subtest: 54. '**' is a whole path component: a** is rejected by patternError and the scope parser\nok 54 - 54. '**' is a whole path component: a** is rejected by patternError and the scope parser\n  ---\n  duration_ms: 0.858544\n  type: 'test'\n  ...\n# Subtest: 55. '*** Move to:' patch destinations are extracted and gated\nok 55 - 55. '*** Move to:' patch destinations are extracted and gated\n  ---\n  duration_ms: 171.596232\n  type: 'test'\n  ...\n# Subtest: 56. a non-dangling .slim/drafts symlink cannot inherit the drafts-zone exemption\nok 56 - 56. a non-dangling .slim/drafts symlink cannot inherit the drafts-zone exemption\n  ---\n  duration_ms: 187.881396\n  type: 'test'\n  ...\n1..56\n# tests 56\n# suites 0\n# pass 56\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4881.042608\n",
+  "git_head": "b73460b4e5eed5a891254cee45dee80d217d41c0",
+  "tree_dirty": false,
+  "scope_sha256": "534a15fdefc0dc33842f96dabf06bc59426d5774f94478d808df9e579a17e273",
+  "scope_digest_algo": "v2",
+  "scope_dirty": false
+}

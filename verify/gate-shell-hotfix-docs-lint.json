@@ -1,0 +1,16 @@
+{
+  "check": "gate-shell-hotfix-docs-lint",
+  "cmd": "python3 config/bin/docs-lint",
+  "exit_code": 0,
+  "started_at": "2026-12-02T01:25:39.159150+00:00",
+  "finished_at": "2026-12-02T01:25:39.268970+00:00",
+  "duration_s": 0.11,
+  "spec": ".slim/spec/gate-shell-hotfix-p0.md",
+  "spec_sha256": "78caff2d12c8e11e859e809df351e1fc87a989809c4006caefafb7dab1f5dc48",
+  "tail": "WARN: .slim/spec/gate-shell-hotfix-p0.md: [adr-reference] no concrete docs/adr/<NNNN>-*.md reference (the decision log is optional)\nWARN: .slim/spec/release-0.9.1-p0.md: [adr-reference] no concrete docs/adr/<NNNN>-*.md reference (the decision log is optional)\n",
+  "git_head": "b73460b4e5eed5a891254cee45dee80d217d41c0",
+  "tree_dirty": false,
+  "scope_sha256": "2f1b81eed7e8f8e5f8bd704377d96218815b6a1aeca8ee34a428deeb6d5d66a7",
+  "scope_digest_algo": "v2",
+  "scope_dirty": false
+}
