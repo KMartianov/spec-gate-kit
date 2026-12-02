@@ -8,6 +8,7 @@
   обещанием поставки.
 - **База:** `0.9.0`, HEAD `9e5f75f`; CI зелёный (918 pytest, 56 TS);
   live self-host выполнен 2026-12-02.
+- **План предусловий Oclab/bwrap:** `.slim/spec/OCLAB-PREREQ-PLAN.md`.
 
 ## 0. Состояние на входе
 
@@ -108,7 +109,7 @@ reconcile live: после фикса исходника
 
 | P | Slug | Результат | Размер | Зависит от |
 |---|---|---|---|---|
-| P0 | `gate-shell-hotfix-p0` | `"shell"` в native allowlist + regression-тест; исправленный live-плагин | S | — |
+| P0 | `gate-shell-hotfix-p0` | `"shell"` и `"opencode_session_move"` в native allowlist + regression; исправленный live-плагин | S | — |
 | P0 | `release-0.9.1-p0` | контракт + DoD-evidence + тег 0.9.1 + compatibility matrix | S/M | shell hotfix |
 | P0 | `gate-mcp-policy-p0` | ADR + project allowlist non-file tools; MCP не блокируются молча | M | shell hotfix |
 | P1 | `install-migration-p0` | plan-file миграция manifest-less target | M | 0.9.1 |
@@ -116,9 +117,12 @@ reconcile live: после фикса исходника
 | P1 | `evidence-namespace-p0` | namespaced `verify/` + dual-read | L | pilot feedback |
 | P1 | `supply-hardening-p0` | flock, trash, lockfile, FS policy | M | — |
 | P1 | `lane-followups-p0` | preflight lane policy + legacy cleanup | M | — |
+| P1 | `workspace-boundary-p0` | V2 `permissions`/`policies` + plugin: external read `ask`, external edit hard deny, `session.move` — единственный способ сменить writable-корень; тест-матрица | M | 0.9.1 |
+| P1 | `oclab-contract-p0` | Канонический контракт kit↔oclab: `plugins/` vs `plugin`, V2 `permissions`, список артефактов/хешей, root/approvals/audit, fixture `.opencode` | M | 0.9.1 |
 | P2 | `appends-math-p1` | политика LaTeX в appends/AGENTS | S | — |
 | P2 | `docs-assurance-p0` | docs-fresh в CI, ADR, release profile | S/M | — |
 | P2 | `supply-restructure-p0` | file↔dir решение/миграция | M/L | — |
+| P2 | `sandbox-workspace-p0` | bwrap: RW-cwd/RO-rest, dynamic bind on move, read broker при hard read; R6/R8/R10 | L | oclab-contract, workspace-boundary |
 | P2 | `release-1.0-p0` | LICENSE/ARCH, compat/deprecation, upgrade/uninstall | M | P0/P1 закрыты |
 | P3 | внешние | oclab HARD-субстрат, Napalm adapter | — | внешние проекты |
 
@@ -126,12 +130,12 @@ reconcile live: после фикса исходника
 
 1. **0.9.1 (сейчас):** `gate-shell-hotfix-p0` → `release-0.9.1-p0`;
    параллельно ADR для `gate-mcp-policy-p0`.
-2. **0.10:** `gate-mcp-policy-p0` + `install-migration-p0`;
-   затем `pilot-adoption-p0`.
+2. **0.10:** `gate-mcp-policy-p0` + `install-migration-p0` +
+   `workspace-boundary-p0` + `oclab-contract-p0`; затем `pilot-adoption-p0`.
 3. **0.11:** `evidence-namespace-p0`, `supply-hardening-p0`,
    `lane-followups-p0` — можно тремя lane, write scopes не пересекаются.
 4. **0.12:** `appends-math-p1`, `docs-assurance-p0`,
-   `supply-restructure-p0`.
+   `supply-restructure-p0`, `sandbox-workspace-p0`.
 5. **1.0:** `release-1.0-p0` + внешние; только после пилота и закрытых P0.
 
 ## 3. Правила работы

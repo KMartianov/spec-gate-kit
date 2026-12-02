@@ -39,11 +39,14 @@
 | P0 | `gate-mcp-policy-p0` | Non-file MCP (`jupyter_*`, `hf_*`, `arxiv_*`, `context7_*`, `gh_grep_*`) блокируются fail-closed; ADR + project allowlist non-file tools | M | gate-shell-hotfix |
 | P0 | `pilot-adoption-p0` | Первый реальный пилот вне `optflow-seg`: установка, `spec-new`, approve, контракт, DoD, retire; отчёт о трении и список фиксов. | M | Человек выбирает проект и разрешает установку |
 | P1 | `install-migration-p0` | Plan-file миграция manifest-less target; сейчас 32 conflict-unmanaged и 18 `--replace` вручную | M | release-0.9.1 |
+| P1 | `workspace-boundary-p0` | V2 `permissions`/`policies` + plugin: внешнее чтение `ask`, внешняя запись hard deny, `session.move` — единственный способ сменить writable-корень | M | release-0.9.1 |
+| P1 | `oclab-contract-p0` | Контракт kit↔oclab: `plugins/` vs `plugin`, V2 `permissions`, артефакты/хеши, root/approvals/audit; fixture `.opencode` | M | release-0.9.1 |
 | P1 | `evidence-namespace-p0` | `verify/<slug>/<id>.json` + dual-read legacy + copy-only миграция; обновить `spec-status`, `dod-run`, `wave-run`, `docs-lint`, `check_portability`, CI. Закрывает плоский store и cross-lane same-id. | L | — |
 | P1 | `supply-hardening-p0` | Блокировка параллельного `apply` (flock), `--empty-trash`, политика lockfile/`--frozen`, решение по case-insensitive FS. | M | — |
 | P1 | `lane-followups-p0` | `spec-preflight` читает lane policy; guard/cleanup для removed-lane legacy. | M | — |
 | P2 | `appends-math-p1` | Решить, входит ли LaTeX-блок в custom appends или только в AGENTS/skill; live держит 5 локальных override | S | — |
 | P2 | `supply-restructure-p0` | File↔directory restructure: repair/миграция или формальное решение «не поддерживаем». | M/L | — |
+| P2 | `sandbox-workspace-p0` | bwrap: RW-cwd/RO-rest, dynamic bind on session move, read broker при hard read; R6/R8/R10 | L | oclab-contract, workspace-boundary |
 | P2 | `docs-assurance-p0` | `docs-fresh` в CI; optional DoD для `profile: release`; решение по ADR-контенту; убрать историческую P1-формулировку README (wave-дедуп уже есть). | S/M | — |
 | P2 | `release-1.0-p0` | Политика совместимости CLI/схем, deprecation, upgrade/uninstall, security-model statement, LICENSE, `ARCH.md` кита, финальная синхронизация docs. | M | Human docs/ARCH/LICENSE |
 | P3 | — | oclab HARD-субстрат (внешний, `research/OCLAB-REQUEST.md`), Napalm adapter (внешний ADR). | — | Внешние проекты |
