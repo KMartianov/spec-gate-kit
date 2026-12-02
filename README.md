@@ -1,6 +1,10 @@
 # spec-gate-kit — переносимый комплект управления спецификациями для OpenCode
 
-**Версия `0.9.0` · состояние контрактов — `config/bin/spec-status` · ревизии — `git log`**
+**Версия `0.9.1` · состояние контрактов — `config/bin/spec-status` · ревизии — `git log`**
+
+**Live-совместимость (2026-12-02):** OpenCode 2.4.3, OMOS 3.0.6; upstream
+OMOS-выравнивание — 3.0.8. OpenCode 2.2.5 — исторический baseline, не текущий
+таргет.
 
 **Что это.** Самодостаточный набор механики «запрета кода без одобренной
 спецификации» для агентных сессий OpenCode: плагин Zero-Code Gate, CLI жизненного
@@ -32,7 +36,7 @@
 | `.slim/spec/` | контракты самого кита, `notes/`, `archive/` | активные и архивные контракты — `config/bin/spec-status --brief`; очередь и назначение — `.slim/spec/ROADMAP.md` (индекс, не контракт); `notes/` — аудит |
 | `verify/` | DoD-evidence прогонов (`<id>.json`, schema v3) | **доказательство, не мусор**; число файлов не фиксируется |
 | `examples/` | сквозные примеры контрактов | `minimal/` (см. `examples/README.md`) и `legacy/` — старые конфиги, **не** дефолт |
-| `VERSION` | semver кита | `0.9.0` |
+| `VERSION` | semver кита | `0.9.1` |
 | `CHANGELOG.md` | история изменений | Keep a Changelog |
 | `DEBT.md` | отложенный долг | supply: file↔dir, lockfile, Napalm, `--empty-trash`, concurrency, case-insensitive; lanes: namespaced evidence, cross-lane id merge, removed-lane legacy, path/preflight follow-ups; docs: consumer/ADR render limits |
 | `install.sh` | managed-supply installer: plan / apply / verify / adopt | bash ≥ 4.4; plan по умолчанию; см. §3 |

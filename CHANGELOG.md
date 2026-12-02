@@ -5,6 +5,26 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/);
 версионирование — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.9.1] — 2026-12-02
+
+Hotfix: native non-file tools on OpenCode 2.4.3.
+
+### Fixed
+- `shell` and `opencode_session_move` are explicit non-file tools; an unknown
+  writer without parseable paths still fails closed.
+- `opencode_session_move` is no longer blocked, so a manual session move can
+  serve as the sanctioned way to change the writable root.
+- OpenCode 2.4.3 renamed the native shell tool from `bash` to `shell`; both
+  names are accepted, `bash` remains the documented bypass.
+
+### Verification
+- 918 pytest and 56 TS tests green on `autonomy/0.10`;
+  `python3 config/tools/gov/kit.py build --check` clean; `docs-lint` rc=0.
+- Live compatibility: OpenCode **2.4.3** with OMOS **3.0.6** (2026-12-02);
+  upstream OMOS alignment remains 3.0.8.
+- Live reconcile to managed plugin and `install.sh --verify` are release steps,
+  not claimed before the human approval/DoD run.
+
 ## [0.9.0] — 2026-12-01
 
 Autonomy hardening: gate semantics, target layout, custom-agent quality, and a

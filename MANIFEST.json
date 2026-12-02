@@ -354,7 +354,7 @@
   "kind": "source",
   "kit": {
     "name": "spec-gate-kit",
-    "version": "0.9.0"
+    "version": "0.9.1"
   },
   "schema_version": 2,
   "symlinks": {}
